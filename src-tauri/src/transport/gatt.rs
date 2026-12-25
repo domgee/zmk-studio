@@ -4,6 +4,7 @@ use futures::future::{ready, select};
 use futures::FutureExt;
 use futures::{StreamExt, TryFutureExt};
 
+use std::future::Future;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -13,6 +14,28 @@ use tauri::{command, AppHandle, State};
 
 const SVC_UUID: Uuid = Uuid::from_u128(0x00000000_0196_6107_c967_c5cfb1c2482a);
 const RPC_CHRC_UUID: Uuid = Uuid::from_u128(0x00000001_0196_6107_c967_c5cfb1c2482a);
+
+// The smallest value every link carries
+const MIN_PART_LEN: usize = 20;
+// The largest value that fits the L2CAP buffers of a ZMK keyboard. A longer one would need prepared writes, which it refuses
+const MAX_PART_LEN: usize = 62;
+
+fn max_part_len(reported: Option<usize>) -> usize {
+    reported.unwrap_or(MIN_PART_LEN).clamp(MIN_PART_LEN, MAX_PART_LEN)
+}
+
+// Write the parts one after the other and stop at the first failure
+async fn write_chunks<'d, F, Fut, E>(data: &'d [u8], max: usize, mut write: F) -> Result<(), E>
+where
+    F: FnMut(&'d [u8]) -> Fut,
+    Fut: Future<Output = Result<(), E>>,
+{
+    for part in data.chunks(max) {
+        write(part).await?;
+    }
+
+    Ok(())
+}
 
 #[command]
 pub async fn gatt_connect(
@@ -104,9 +127,11 @@ pub async fn gatt_connect(
             });
 
             tauri::async_runtime::spawn(async move {
+                let max = max_part_len(c.max_write_len().ok());
+
                 let write_all = async {
                     while let Some(data) = recv.next().await {
-                        if let Err(e) = c.write(&data).await {
+                        if let Err(e) = write_chunks(&data, max, |part| c.write(part)).await {
                             println!("Failed to write to the RPC characteristic: {}", e.message());
                             break;
                         }
@@ -183,4 +208,55 @@ pub async fn gatt_list_devices() -> Result<Vec<super::commands::AvailableDevice>
     }
 
     Ok(ret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::executor::block_on;
+
+    fn written_parts(data: &[u8], max: usize) -> Vec<Vec<u8>> {
+        let mut parts = vec![];
+        let result: Result<(), ()> = block_on(write_chunks(data, max, |part| {
+            parts.push(part.to_vec());
+            ready(Ok(()))
+        }));
+
+        assert_eq!(result, Ok(()));
+        parts
+    }
+
+    #[test]
+    fn splits_in_order_without_loss() {
+        let data: Vec<u8> = (0..130).collect();
+        let parts = written_parts(&data, 62);
+
+        assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), vec![62, 62, 6]);
+        assert_eq!(parts.concat(), data);
+    }
+
+    #[test]
+    fn writes_an_exact_fit_once_and_empty_data_never() {
+        assert_eq!(written_parts(&[7; 20], 20).len(), 1);
+        assert_eq!(written_parts(&[], 20).len(), 0);
+    }
+
+    #[test]
+    fn stops_at_the_first_failed_part() {
+        let mut calls = 0;
+        let result = block_on(write_chunks(&[0; 60], 20, |_| {
+            calls += 1;
+            ready(if calls == 2 { Err("lost") } else { Ok(()) })
+        }));
+
+        assert_eq!((result, calls), (Err("lost"), 2));
+    }
+
+    #[test]
+    fn clamps_the_reported_size() {
+        assert_eq!(max_part_len(Some(512)), 62);
+        assert_eq!(max_part_len(Some(40)), 40);
+        assert_eq!(max_part_len(Some(5)), 20);
+        assert_eq!(max_part_len(None), 20);
+    }
 }
