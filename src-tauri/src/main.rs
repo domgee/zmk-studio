@@ -3,8 +3,6 @@
 
 use std::env;
 
-use futures::lock::Mutex;
-
 mod transport;
 use transport::commands::{transport_close, transport_send_data, ActiveConnection};
 
@@ -14,9 +12,7 @@ use transport::serial::{serial_connect, serial_list_devices};
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_cli::init())
-        .manage(ActiveConnection {
-            conn: Mutex::new(None),
-        })
+        .manage(ActiveConnection::default())
         .invoke_handler(tauri::generate_handler![
             transport_send_data,
             transport_close,

@@ -1,6 +1,7 @@
 use async_std::future::timeout;
-use futures::future::ready;
-use futures::{channel::mpsc::channel, FutureExt};
+use futures::channel::oneshot;
+use futures::future::{ready, select};
+use futures::FutureExt;
 use futures::{StreamExt, TryFutureExt};
 
 use std::time::Duration;
@@ -17,7 +18,7 @@ const RPC_CHRC_UUID: Uuid = Uuid::from_u128(0x00000001_0196_6107_c967_c5cfb1c248
 pub async fn gatt_connect(
     id: String,
     app_handle: AppHandle,
-    state: State<'_, super::commands::ActiveConnection<'_>>,
+    state: State<'_, super::commands::ActiveConnection>,
 ) -> Result<bool, String> {
     let adapter = Adapter::default().await.ok_or("Failed to access the BT adapter".to_string())?;
 
@@ -46,51 +47,78 @@ pub async fn gatt_connect(
             .cloned();
 
         if let Some(c) = char {
+            use tauri::Emitter;
+
+            let super::commands::WriteHandle { id, mut recv, closed } = state.open().await;
+
+            let (subscribed_tx, subscribed_rx) = oneshot::channel();
+
             let c2 = c.clone();
             let ah1 = app_handle.clone();
             let notify_handle = tauri::async_runtime::spawn(async move {
-                if let Ok(mut n) = c2.notify().await {
-                    use tauri::Emitter;
+                let mut n = match c2.notify().await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let _ = subscribed_tx.send(Err(format!("Failed to subscribe to the device: {}", e.message())));
+                        return;
+                    }
+                };
+                let _ = subscribed_tx.send(Ok(()));
 
-                    while let Some(Ok(vn)) = n.next().await {
-                        ah1.emit("connection_data", vn.clone());
+                while let Some(item) = n.next().await {
+                    match item {
+                        Ok(vn) => {
+                            if let Err(e) = ah1.emit("connection_data", vn) {
+                                println!("Failed to hand RPC data to the frontend: {}", e);
+                            }
+                        }
+                        Err(e) => {
+                            println!("RPC notification stream failed: {}", e.message());
+                            break;
+                        }
                     }
                 }
+
+                // End the connection, since no answer can arrive anymore
+                super::commands::end_connection(&ah1, id).await;
             });
+
+            // Wait for the subscription, or the answer to the first request can be lost
+            if let Err(e) = subscribed_rx.await.unwrap_or(Err("Failed to subscribe to the device".to_string())) {
+                state.end(id).await;
+                return Err(e);
+            }
 
             let ah2 = app_handle.clone();
             let disconnect_handle = tauri::async_runtime::spawn(async move {
                 // Need to keep adapter from being dropped while active/connected
                 let a = adapter;
 
-                use tauri::Emitter;
-                use tauri::Manager;
-
                 if let Ok(mut events) = a.device_connection_events(&d).await {
                     while let Some(ev) = events.next().await {
                         if ev == ConnectionEvent::Disconnected {
-                            let state = ah2.state::<super::commands::ActiveConnection>();
-                            *state.conn.lock().await = None;
-
-                            if let Err(e) = ah2.emit("connection_disconnected", ()) {
-                                println!("ERROR RAISING! {:?}", e);
-                            }
-
-                            *state.conn.lock().await = None;
+                            super::commands::end_connection(&ah2, id).await;
                         }
                     }
                 };
             });
 
-            let (send, mut recv) = channel(5);
-            *state.conn.lock().await = Some(Box::new(send));
             tauri::async_runtime::spawn(async move {
-                while let Some(data) = recv.next().await {
-                    c.write(&data).await.expect("Write uneventfully");
-                }
+                let write_all = async {
+                    while let Some(data) = recv.next().await {
+                        if let Err(e) = c.write(&data).await {
+                            println!("Failed to write to the RPC characteristic: {}", e.message());
+                            break;
+                        }
+                    }
+                };
+
+                futures::pin_mut!(write_all);
+                select(write_all, closed).await;
 
                 disconnect_handle.abort();
                 notify_handle.abort();
+                super::commands::end_connection(&app_handle, id).await;
             });
 
             Ok(true)

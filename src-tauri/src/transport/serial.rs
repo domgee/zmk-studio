@@ -1,5 +1,5 @@
 use blocking::unblock;
-use futures::channel::mpsc::channel;
+use futures::future::select;
 use futures::StreamExt;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,7 +14,7 @@ const READ_BUF_SIZE: usize = 1024;
 pub async fn serial_connect(
     id: String,
     app_handle: AppHandle,
-    state: State<'_, super::commands::ActiveConnection<'_>>,
+    state: State<'_, super::commands::ActiveConnection>,
 ) -> Result<bool, String> {
     match tokio_serial::new(id, 9600).open_native_async() {
         Ok(mut port) => {
@@ -25,38 +25,41 @@ pub async fn serial_connect(
             let (mut reader, mut writer) = tokio::io::split(port);
 
             let ahc = app_handle.clone();
-            let (send, mut recv) = channel(5);
-            *state.conn.lock().await = Some(Box::new(send));
+            let super::commands::WriteHandle { id, mut recv, closed } = state.open().await;
 
             let read_process = tauri::async_runtime::spawn(async move {
-                use tauri::Manager;
                 use tauri::Emitter;
 
                 let mut buffer = vec![0; READ_BUF_SIZE];
                 while let Ok(size) = reader.read(&mut buffer).await {
                     if size > 0 {
-                        app_handle.emit("connection_data", &buffer[..size]);
+                        if let Err(e) = app_handle.emit("connection_data", &buffer[..size]) {
+                            println!("Failed to hand RPC data to the frontend: {}", e);
+                        }
                     } else {
                         break;
                     }
                 }
 
-                let state = app_handle.state::<super::commands::ActiveConnection>();
-                *state.conn.lock().await = None;
-
-                app_handle.emit("connection_disconnected", ());
+                super::commands::end_connection(&app_handle, id).await;
             });
 
             tauri::async_runtime::spawn(async move {
-                use tauri::Manager;
+                let write_all = async {
+                    while let Some(data) = recv.next().await {
+                        // Write everything, since a plain write may take only a part
+                        if let Err(e) = writer.write_all(&data).await {
+                            println!("Failed to write to the serial port: {}", e);
+                            break;
+                        }
+                    }
+                };
 
-                while let Some(data) = recv.next().await {
-                    let _res = writer.write(&data).await;
-                }
+                futures::pin_mut!(write_all);
+                select(write_all, closed).await;
 
-                let state = ahc.state::<super::commands::ActiveConnection>();
                 read_process.abort();
-                *state.conn.lock().await = None;
+                super::commands::end_connection(&ahc, id).await;
             });
 
             Ok(true)
