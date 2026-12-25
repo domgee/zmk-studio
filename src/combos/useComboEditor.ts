@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useDevice } from "../device/DeviceContext";
+import { ConnectionContext } from "../rpc/ConnectionContext";
 import type { Combo, ComboSlots, ComboUpdate } from "./model";
 import { hasEnoughKeys, hasValidOutput } from "./validate";
 
@@ -16,8 +17,12 @@ interface Selection {
 const haveSameItems = <T extends object>(a: T, b: T) =>
   Object.keys({ ...a, ...b }).every((k) => a[k as keyof T] === b[k as keyof T]);
 
-// Select one combo and edit it
-export function useComboEditor(combos: ComboSlots, layerIds: number[]) {
+// Select one combo and edit it. The selection stays while the combos are read again, so a draft is not lost
+export function useComboEditor(
+  combos: ComboSlots | undefined,
+  layerIds: number[]
+) {
+  const connection = useContext(ConnectionContext);
   const { behaviors, createCombo, changeCombo, deleteCombo } = useDevice();
   const [selection, setSelectionState] = useState<Selection | undefined>();
   const latestSelection = useRef(selection);
@@ -30,12 +35,15 @@ export function useComboEditor(combos: ComboSlots, layerIds: number[]) {
   }, []);
 
   const { slot, draft, unsentKeys } = selection ?? {};
-  const stored = slot === undefined ? undefined : combos[slot];
+  const stored = slot === undefined ? undefined : combos?.[slot];
+
+  // Start over for another keyboard, and after a discard or a restore
+  useEffect(() => setSelection(undefined), [connection, setSelection]);
 
   // Forget unsent keys for good when an undo or redo changes the keys under them, since a later one can bring the old keys back
   useEffect(() => {
     const { current } = latestSelection;
-    if (current?.slot === undefined || !current.unsentKeys) {
+    if (!combos || current?.slot === undefined || !current.unsentKeys) {
       return;
     }
 

@@ -9,7 +9,7 @@ import { useDevice } from "../device/DeviceContext";
 import type { BehaviorMap } from "../device/useDeviceData";
 import { KeyPositionPicker } from "../keyboard/KeyPositionPicker";
 import { renderLayerKey } from "../keyboard/layoutKeyPositions";
-import { namedLayers } from "../keyboard/namedLayers";
+import { namedLayers, type NamedLayer } from "../keyboard/namedLayers";
 import { ComboEditor } from "./ComboEditor";
 import { ComboList } from "./ComboList";
 import { newCombo, type ComboSlots } from "./model";
@@ -31,6 +31,13 @@ export const CombosSection = () => {
 
   const limits = settingsInfo?.limits;
   const layout = layouts?.[selectedPhysicalLayoutIndex];
+  const layers = useMemo(() => (keymap ? namedLayers(keymap) : []), [keymap]);
+
+  // Keep it here, since the view below goes away while the combos are read again
+  const editor = useComboEditor(
+    combos,
+    layers.map(({ id }) => id)
+  );
 
   if (combosFailed) {
     return (
@@ -68,7 +75,9 @@ export const CombosSection = () => {
       limits={limits}
       layout={layout}
       keymap={keymap}
+      layers={layers}
       behaviors={behaviors}
+      editor={editor}
       // The index is one too high until the removal of the last layer is rendered
       layerIndex={Math.min(selectedLayerIndex, keymap.layers.length - 1)}
     />
@@ -80,7 +89,9 @@ interface CombosProps {
   limits: Limits;
   layout: PhysicalLayout;
   keymap: Keymap;
+  layers: NamedLayer[];
   behaviors: BehaviorMap;
+  editor: ReturnType<typeof useComboEditor>;
   layerIndex: number;
 }
 
@@ -89,10 +100,11 @@ const Combos = ({
   limits,
   layout,
   keymap,
+  layers,
   behaviors,
+  editor,
   layerIndex,
 }: CombosProps) => {
-  const layers = useMemo(() => namedLayers(keymap), [keymap]);
   const layerInView = keymap.layers[layerIndex];
   const {
     selected,
@@ -102,10 +114,7 @@ const Combos = ({
     change,
     changeKeys,
     remove,
-  } = useComboEditor(
-    combos,
-    layers.map(({ id }) => id)
-  );
+  } = editor;
 
   const renderKey = useMemo(() => {
     const render = renderLayerKey(layerInView, behaviors);

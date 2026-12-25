@@ -467,6 +467,30 @@ describe("the combos after a layer is added", () => {
     expect(keyboard.combos.get(0)?.layerMask).toBe(0b100001);
   });
 
+  it("keep a new combo that was started before the answers", async () => {
+    await renderSection();
+    keyboard.nextLayerId = 3;
+    const answerAdd = keyboard.delay((r) => !!r.keymap?.addLayer);
+    const answerRead = keyboard.delay(isRead);
+
+    await addLayer();
+    await tap(() => screen.getByText("Add combo"));
+    await tap(() => keyButton(1));
+    await act(async () => {
+      answerAdd();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(screen.queryByRole("region", { name: /ombo/ })).toBeNull();
+    await run(answerRead);
+
+    expect(editor().getByLabelText("L3")).toBeTruthy();
+    expect(selectedKeys()).toEqual([1]);
+
+    await clickKey(2);
+    await pickOutput(PLAIN);
+    expect(keyboard.combos.get(0)?.keyPositions).toEqual([1, 2]);
+  });
+
   it("can be read again after a failed read", async () => {
     await renderSection({ 0: combo() });
     keyboard.readStatus = ReadSlotsStatus.READ_ERR_INVALID_RANGE;
