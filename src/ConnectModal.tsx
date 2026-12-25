@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { RpcTransport } from "@zmkfirmware/zmk-studio-ts-client/transport/index";
 import type { AvailableDevice } from "./tauri/index";
@@ -20,12 +20,15 @@ export type TransportFactory = {
 export interface ConnectModalProps {
   open?: boolean;
   transports: TransportFactory[];
+  // Called when an attempt starts, which ends the one before it
+  onConnecting: () => void;
   onTransportCreated: (t: RpcTransport, isWireless: boolean) => void;
 }
 
 function deviceList(
   open: boolean,
   transports: TransportFactory[],
+  onConnecting: () => void,
   onTransportCreated: (t: RpcTransport, isWireless: boolean) => void
 ) {
   const { report } = useNotices();
@@ -33,6 +36,7 @@ function deviceList(
     Array<[TransportFactory, AvailableDevice]>
   >([]);
   const [selectedDev, setSelectedDev] = useState(new Set<Key>());
+  const lastAttempt = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
 
   async function LoadEm() {
@@ -81,14 +85,31 @@ function deviceList(
         return;
       }
       const dev = devices.find(([_t, d]) => keys.has(d.id));
-      if (dev) {
-        dev[0]
-          .pick_and_connect.connect(dev[1])
-          .then((t) => onTransportCreated(t, !!dev[0].isWireless))
-          .catch(report);
+      if (!dev) {
+        return;
+      }
+
+      const [factory, device] = dev;
+      const attempt = ++lastAttempt.current;
+      const isReplaced = () => attempt !== lastAttempt.current;
+      onConnecting();
+
+      try {
+        const transport = await factory.pick_and_connect.connect(device);
+
+        if (isReplaced()) {
+          transport.abortController.abort("Replaced");
+        } else {
+          onTransportCreated(transport, !!factory.isWireless);
+        }
+      } catch (e) {
+        // The user has already picked another device
+        if (!isReplaced()) {
+          report(e);
+        }
       }
     },
-    [devices, onTransportCreated, report]
+    [devices, onConnecting, onTransportCreated, report]
   );
 
   return (
@@ -135,6 +156,7 @@ function deviceList(
 export const ConnectModal = ({
   open,
   transports,
+  onConnecting,
   onTransportCreated,
 }: ConnectModalProps) => {
   const dialog = useModalRef(open || false, false, false);
@@ -143,7 +165,7 @@ export const ConnectModal = ({
     <GenericModal ref={dialog} className="max-w-xl">
       <h1 className="text-xl">Welcome to ZMK Studio</h1>
       <NoticeList className="my-2" />
-      {deviceList(open || false, transports, onTransportCreated)}
+      {deviceList(open || false, transports, onConnecting, onTransportCreated)}
     </GenericModal>
   );
 };

@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
+import { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { FakeKeyboard, PLAIN, UNLOCK } from "../test/fakeKeyboard";
 
 const call_rpc = vi.hoisted(() => vi.fn());
@@ -175,5 +176,109 @@ describe("the last unlock key", () => {
 
     expect(keyboard.stored[0].bindings[0].behaviorId).toBe(PLAIN);
     expect(screen.queryByText("Last Studio unlock key")).toBeNull();
+  });
+});
+
+describe("rapid edits", () => {
+  const selectBehavior = (behaviorId: number) =>
+    fireEvent.change(screen.getByRole("combobox", { name: "Behavior" }), {
+      target: { value: String(behaviorId) },
+    });
+
+  it("warn before the second of two unlock keys goes, while the first change is unanswered", async () => {
+    const keyboard = await renderKeyboard((k) => {
+      k.stored[0].bindings[0].behaviorId = UNLOCK;
+      k.stored[0].bindings[1].behaviorId = UNLOCK;
+    });
+    const answer = keyboard.delay((r) => !!r.keymap?.setLayerBinding);
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByText("Unlock")[0]);
+    });
+    await act(async () => selectBehavior(PLAIN));
+    await act(async () => {
+      fireEvent.click(screen.getAllByText("Unlock")[1]);
+    });
+    await act(async () => selectBehavior(PLAIN));
+    expect(keyboard.edits()).toEqual([]);
+
+    await run(answer);
+
+    expect(screen.getByText("Last Studio unlock key")).toBeTruthy();
+    expect(keyboard.stored[0].bindings.map((b) => b.behaviorId)).toEqual([
+      PLAIN,
+      UNLOCK,
+      PLAIN,
+    ]);
+
+    // The queue is free while the dialog waits
+    await run(() => history.undo());
+    expect(keyboard.stored[0].bindings[0].behaviorId).toBe(UNLOCK);
+  });
+
+  it("undo to the layout that was active when they ran", async () => {
+    const keyboard = await renderKeyboard((k) => {
+      k.layoutCount = 3;
+    });
+    const answer = keyboard.delay(
+      (r) => r.keymap?.setActivePhysicalLayout !== undefined
+    );
+    const pick = async (name: string) => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Layout/ }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("option", { name }));
+      });
+    };
+
+    await pick("Layout 1");
+    await pick("Layout 2");
+    await run(answer);
+    expect(keyboard.activeLayout).toBe(2);
+
+    await run(() => history.undo());
+    expect(keyboard.activeLayout).toBe(1);
+    await run(() => history.undo());
+    expect(keyboard.activeLayout).toBe(0);
+  });
+});
+
+describe("undo of the first name of a layer", () => {
+  const rename = async (name: string) => {
+    await run(() =>
+      fireEvent.click(document.querySelector(".lucide-pencil")!)
+    );
+    await run(() =>
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: name } })
+    );
+    await run(() => fireEvent.click(screen.getByText("Save")));
+  };
+
+  it("clears the name when the firmware can", async () => {
+    const keyboard = await renderKeyboard((k) => {
+      k.info = Info.fromPartial({});
+      k.stored[0].name = "";
+    });
+    await rename("Base");
+    expect(keyboard.stored[0].name).toBe("Base");
+
+    await run(() => history.undo());
+
+    expect(keyboard.stored[0].name).toBe("");
+    expect(history).toMatchObject({ canUndo: false, canRedo: true });
+  });
+
+  it("fails and keeps the name on a stock firmware, which ignores it", async () => {
+    await renderKeyboard((k) => {
+      k.stored[0].name = "";
+    });
+    await rename("Base");
+
+    await run(() => history.undo());
+
+    expect(screen.getByRole("option", { name: "Base" })).toBeTruthy();
+    expect(screen.getByText(/The layer keeps the name "Base"/)).toBeTruthy();
+    expect(history).toMatchObject({ canUndo: true, canRedo: false });
   });
 });

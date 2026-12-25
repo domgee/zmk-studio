@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorConditions,
   MetaError,
+  NoResponseError,
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
@@ -30,7 +31,14 @@ function setUp({ unsaved = true } = {}) {
     vi.fn(async () => {
       log.push(name);
     });
+  const release = vi.fn(() => {
+    log.push("release");
+  });
   const deps = {
+    hold: vi.fn(() => {
+      log.push("hold");
+      return release;
+    }),
     idle: step("idle"),
     hasUnsavedChanges: vi.fn(async () => {
       log.push("ask");
@@ -38,13 +46,13 @@ function setUp({ unsaved = true } = {}) {
     }),
     save: step("save"),
     discard: step("discard"),
-    proceed: vi.fn((action: GuardAction) => {
+    proceed: vi.fn(async (action: GuardAction) => {
       log.push(`proceed ${action.kind}`);
     }),
     report: vi.fn(),
   };
 
-  return { log, deps, guard: createUnsavedGuard(deps) };
+  return { log, deps, release, guard: createUnsavedGuard(deps) };
 }
 
 describe.each(actions)("the guard on $kind $half", (action) => {
@@ -53,7 +61,13 @@ describe.each(actions)("the guard on $kind $half", (action) => {
 
     await guard.request(action);
 
-    expect(log).toEqual(["idle", "ask", `proceed ${action.kind}`]);
+    expect(log).toEqual([
+      "hold",
+      "idle",
+      "ask",
+      `proceed ${action.kind}`,
+      "release",
+    ]);
     expect(guard.getState()).toEqual({ phase: "idle" });
   });
 
@@ -66,7 +80,14 @@ describe.each(actions)("the guard on $kind $half", (action) => {
       expect(deps.proceed).not.toHaveBeenCalled();
 
       await guard.choose(choice);
-      expect(log).toEqual(["idle", "ask", choice, `proceed ${action.kind}`]);
+      expect(log).toEqual([
+        "hold",
+        "idle",
+        "ask",
+        choice,
+        `proceed ${action.kind}`,
+        "release",
+      ]);
       expect(deps.proceed).toHaveBeenCalledWith(action);
       expect(guard.getState()).toEqual({ phase: "idle" });
     }
@@ -95,7 +116,7 @@ describe.each(actions)("the guard on $kind $half", (action) => {
     await guard.request(action);
     await guard.choose("cancel");
 
-    expect(log).toEqual(["idle", "ask"]);
+    expect(log).toEqual(["hold", "idle", "ask", "release"]);
     expect(guard.getState()).toEqual({ phase: "idle" });
   });
 
@@ -105,7 +126,13 @@ describe.each(actions)("the guard on $kind $half", (action) => {
     await guard.request(action);
     await guard.choose("leave");
 
-    expect(log).toEqual(["idle", "ask", `proceed ${action.kind}`]);
+    expect(log).toEqual([
+      "hold",
+      "idle",
+      "ask",
+      `proceed ${action.kind}`,
+      "release",
+    ]);
   });
 });
 
@@ -135,6 +162,37 @@ describe("the guard", () => {
     expect(deps.proceed).toHaveBeenCalledWith({ kind: "quit" });
   });
 
+  it("asks when the check fails on a live connection", async () => {
+    const { guard, deps } = setUp();
+    deps.hasUnsavedChanges.mockRejectedValue(new NoResponseError());
+
+    await guard.request({ kind: "restart", half: 0 });
+    expect(guard.getState()).toMatchObject({
+      phase: "asking",
+      checkFailed: true,
+    });
+    expect(deps.proceed).not.toHaveBeenCalled();
+
+    await guard.choose("leave");
+    expect(deps.proceed).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps edits out until the action has finished, and reports its failure", async () => {
+    const { guard, deps, release } = setUp({ unsaved: false });
+    const error = new UserError("Refused");
+    let fail!: (e: unknown) => void;
+    deps.proceed.mockReturnValueOnce(new Promise((_, r) => (fail = r)));
+
+    const request = guard.request({ kind: "restart", half: 1 });
+    await vi.waitFor(() => expect(deps.proceed).toHaveBeenCalled());
+    expect(release).not.toHaveBeenCalled();
+
+    fail(error);
+    await request;
+    expect(deps.report).toHaveBeenCalledWith(error);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the first action while its dialog is open", async () => {
     const { guard, deps } = setUp();
 
@@ -146,13 +204,14 @@ describe("the guard", () => {
   });
 
   it("closes the dialog and does not go on when the connection is lost during a save", async () => {
-    const { guard, deps } = setUp();
+    const { guard, deps, release } = setUp();
     let failSave!: (e: unknown) => void;
     deps.save.mockReturnValueOnce(new Promise((_, r) => (failSave = r)));
 
     await guard.request({ kind: "disconnect" });
     const choice = guard.choose("save");
     guard.connectionLost();
+    expect(release).toHaveBeenCalledTimes(1);
     failSave(new ConnectionClosedError());
     await choice;
 
@@ -173,7 +232,7 @@ describe("readUnsavedChanges", () => {
       settings: { getInfo: Info.fromPartial({ unsaved: true }) },
     });
 
-    expect(await readUnsavedChanges(conn, false)).toBe(true);
+    expect(await readUnsavedChanges(conn, () => false)).toBe(true);
     expect(call_rpc.mock.calls).toEqual([[conn, { settings: { getInfo: true } }]]);
   });
 
@@ -182,7 +241,25 @@ describe("readUnsavedChanges", () => {
       .mockRejectedValueOnce(new MetaError(ErrorConditions.RPC_NOT_FOUND))
       .mockResolvedValueOnce({ keymap: { checkUnsavedChanges: false } });
 
-    expect(await readUnsavedChanges(conn, true)).toBe(false);
+    expect(await readUnsavedChanges(conn, () => false)).toBe(false);
+  });
+
+  it("trusts a change the keyboard told about over the check, which leaves out layer names", async () => {
+    call_rpc
+      .mockRejectedValueOnce(new MetaError(ErrorConditions.RPC_NOT_FOUND))
+      .mockResolvedValueOnce({ keymap: { checkUnsavedChanges: false } });
+
+    expect(await readUnsavedChanges(conn, () => true)).toBe(true);
+  });
+
+  it("throws other errors of a live connection", async () => {
+    call_rpc
+      .mockRejectedValueOnce(new MetaError(ErrorConditions.RPC_NOT_FOUND))
+      .mockRejectedValueOnce(new MetaError(ErrorConditions.GENERIC));
+
+    await expect(readUnsavedChanges(conn, () => true)).rejects.toBeInstanceOf(
+      MetaError
+    );
   });
 
   it("uses the last known state when a locked keyboard refuses", async () => {
@@ -190,13 +267,13 @@ describe("readUnsavedChanges", () => {
       .mockRejectedValueOnce(new MetaError(ErrorConditions.RPC_NOT_FOUND))
       .mockRejectedValueOnce(new MetaError(ErrorConditions.UNLOCK_REQUIRED));
 
-    expect(await readUnsavedChanges(conn, true)).toBe(true);
+    expect(await readUnsavedChanges(conn, () => true)).toBe(true);
   });
 
   it("throws when the connection is gone", async () => {
     call_rpc.mockRejectedValue(new ConnectionClosedError());
 
-    await expect(readUnsavedChanges(conn, true)).rejects.toBeInstanceOf(
+    await expect(readUnsavedChanges(conn, () => true)).rejects.toBeInstanceOf(
       ConnectionClosedError
     );
   });
@@ -205,27 +282,50 @@ describe("readUnsavedChanges", () => {
 describe("UnsavedChangesDialog", () => {
   const labels = () => screen.getAllByRole("button").map((b) => b.textContent);
 
+  const dialog = (
+    action: GuardAction,
+    props: { locked: boolean; checkFailed?: boolean },
+    onChoice = vi.fn()
+  ) => (
+    <UnsavedChangesDialog
+      state={{ phase: "asking", action, checkFailed: props.checkFailed }}
+      locked={props.locked}
+      onChoice={onChoice}
+    />
+  );
+
   it("offers to leave the changes while locked, and to save them after the unlock", () => {
     const onChoice = vi.fn();
-    const dialog = (locked: boolean) => (
-      <UnsavedChangesDialog
-        state={{ phase: "asking", action: { kind: "restart", half: 1 } }}
-        locked={locked}
-        settingsHalfName="Main"
-        onChoice={onChoice}
-      />
+    const { rerender } = render(
+      dialog({ kind: "quit" }, { locked: true }, onChoice)
     );
-
-    const { rerender } = render(dialog(true));
     expect(labels()).toEqual(["Leave them on the keyboard", "Cancel"]);
-    expect(screen.getByText("A restart of the Main half loses them.")).toBeTruthy();
     fireEvent.click(screen.getByText("Leave them on the keyboard"));
     expect(onChoice).toHaveBeenLastCalledWith("leave");
 
-    rerender(dialog(false));
+    rerender(dialog({ kind: "quit" }, { locked: false }, onChoice));
     expect(labels()).toEqual(["Save", "Discard", "Cancel"]);
     fireEvent.click(screen.getByText("Discard"));
     expect(onChoice).toHaveBeenLastCalledWith("discard");
+  });
+
+  it("only cancels a restart while locked, since it needs the unlock", () => {
+    const restart: GuardAction = { kind: "restart", half: 1 };
+    const { rerender } = render(dialog(restart, { locked: true }));
+    expect(labels()).toEqual(["Cancel"]);
+    expect(screen.getByText(/The restart needs the unlock too/)).toBeTruthy();
+
+    rerender(dialog(restart, { locked: false }));
+    expect(labels()).toEqual(["Save", "Discard", "Cancel"]);
+  });
+
+  it("offers to continue when the check failed", () => {
+    render(dialog({ kind: "quit" }, { locked: false, checkFailed: true }));
+
+    expect(labels()).toEqual(["Continue anyway", "Cancel"]);
+    expect(
+      screen.getByText("The app could not check for unsaved changes.")
+    ).toBeTruthy();
   });
 
   it("blocks the buttons while a choice is carried out", () => {

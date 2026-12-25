@@ -8,6 +8,7 @@ import type { GetBehaviorDetailsResponse } from "@zmkfirmware/zmk-studio-ts-clie
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type {
   BehaviorBinding,
+  Keymap,
   Layer,
   SaveChangesErrorCode,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
@@ -15,6 +16,8 @@ import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 export const PLAIN = 1;
 export const UNLOCK = 2;
+
+type FakeRequest = Omit<Request, "requestId">;
 
 const LAYER_SLOTS = 8;
 const KEY_COUNT = 3;
@@ -31,7 +34,7 @@ const plainKeys = (): BehaviorBinding[] =>
     param2: 0,
   }));
 
-// Answer requests like the firmware does. Layers keep their content while they are removed
+// Answer requests one at a time like the firmware does. Layers keep their content while they are removed
 export class FakeKeyboard {
   // Close this controller to lose the connection
   notifications!: ReadableStreamDefaultController;
@@ -42,13 +45,21 @@ export class FakeKeyboard {
       },
     }),
   } as RpcConnection;
-  readonly requests: Omit<Request, "requestId">[] = [];
+  readonly requests: FakeRequest[] = [];
   readonly behaviors = [
     describeBehavior(PLAIN, "Plain"),
     describeBehavior(UNLOCK, "Studio Unlock"),
   ];
+  // Without the settings service the firmware behaves like stock ZMK
   info: Info | null = null;
+  locked = false;
   unsaved = false;
+  layoutCount = 1;
+  activeLayout = 0;
+  // Stock firmware does not see renamed layers when it is asked for unsaved changes
+  private onlyNamesChanged = false;
+  private queue: Promise<unknown> = Promise.resolve();
+  private gates: [(req: FakeRequest) => boolean, Promise<void>][] = [];
   saveError: SaveChangesErrorCode | undefined;
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
@@ -59,14 +70,47 @@ export class FakeKeyboard {
     bindings: plainKeys(),
   }));
 
+  private keymap(): Keymap {
+    return {
+      layers: this.order.map((id) => this.layer(id)),
+      availableLayers: LAYER_SLOTS - this.order.length,
+      maxLayerNameLength: 20,
+    };
+  }
+
   private layer(id: number): Layer {
     return structuredClone(this.stored[id]);
   }
 
-  call = async (
-    _conn: RpcConnection,
-    req: Omit<Request, "requestId">
-  ): Promise<RequestResponse> => {
+  // Hold back the answers of matching requests, and of those behind them, until the returned function is called
+  delay(matches: (req: FakeRequest) => boolean): () => void {
+    let open!: () => void;
+    this.gates.push([matches, new Promise((r) => (open = r))]);
+    return open;
+  }
+
+  setLocked(locked: boolean) {
+    this.locked = locked;
+    this.notifications.enqueue({ core: { lockStateChanged: locked ? 0 : 1 } });
+  }
+
+  private setUnsaved(unsaved: boolean, onlyNames = false) {
+    this.onlyNamesChanged =
+      onlyNames && (!this.unsaved || this.onlyNamesChanged);
+    this.unsaved = unsaved;
+    this.notifications.enqueue({
+      keymap: { unsavedChangesStatusChanged: unsaved },
+    });
+  }
+
+  call = (_conn: RpcConnection, req: FakeRequest): Promise<RequestResponse> => {
+    const result = this.queue.then(() => this.handle(req));
+    this.queue = result.catch(() => {});
+    return result;
+  };
+
+  private async handle(req: FakeRequest): Promise<RequestResponse> {
+    await this.gates.find(([matches]) => matches(req))?.[1];
     this.requests.push(structuredClone(req));
 
     const { behaviors, core, keymap, settings } = req;
@@ -74,6 +118,17 @@ export class FakeKeyboard {
       requestId: 0,
       ...resp,
     });
+
+    const isSecured =
+      keymap || behaviors || core?.resetSettings || settings?.restart;
+    if (this.locked && isSecured) {
+      throw new MetaError(ErrorConditions.UNLOCK_REQUIRED);
+    }
+
+    if (core?.resetSettings) {
+      this.unsaved = false;
+      return answer({ core: { resetSettings: true } });
+    }
 
     if (core?.getDeviceInfo) {
       return answer({
@@ -85,7 +140,11 @@ export class FakeKeyboard {
 
     if (core?.getLockState) {
       return answer({
-        core: { getLockState: LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED },
+        core: {
+          getLockState: this.locked
+            ? LockState.ZMK_STUDIO_CORE_LOCK_STATE_LOCKED
+            : LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED,
+        },
       });
     }
 
@@ -121,15 +180,7 @@ export class FakeKeyboard {
     }
 
     if (keymap?.getKeymap) {
-      return answer({
-        keymap: {
-          getKeymap: {
-            layers: this.order.map((id) => this.layer(id)),
-            availableLayers: LAYER_SLOTS - this.order.length,
-            maxLayerNameLength: 20,
-          },
-        },
-      });
+      return answer({ keymap: { getKeymap: this.keymap() } });
     }
 
     if (keymap?.getPhysicalLayouts) {
@@ -146,20 +197,28 @@ export class FakeKeyboard {
       return answer({
         keymap: {
           getPhysicalLayouts: {
-            activeLayoutIndex: 0,
-            layouts: [{ name: "Row", keys }],
+            activeLayoutIndex: this.activeLayout,
+            layouts: Array.from({ length: this.layoutCount }, (_, i) => ({
+              name: `Layout ${i}`,
+              keys,
+            })),
           },
         },
       });
     }
 
     if (keymap?.checkUnsavedChanges) {
-      return answer({ keymap: { checkUnsavedChanges: this.unsaved } });
+      return answer({
+        keymap: { checkUnsavedChanges: this.unsaved && !this.onlyNamesChanged },
+      });
     }
 
     if (keymap?.saveChanges) {
       const { saveError } = this;
-      this.unsaved = saveError !== undefined;
+      if (saveError === undefined) {
+        this.setUnsaved(false);
+      }
+
       return answer({
         keymap: {
           saveChanges: saveError === undefined ? { ok: true } : { err: saveError },
@@ -168,14 +227,35 @@ export class FakeKeyboard {
     }
 
     if (keymap?.discardChanges) {
-      this.unsaved = false;
+      this.setUnsaved(false);
       return answer({ keymap: { discardChanges: true } });
     }
 
     if (keymap?.setLayerBinding) {
       const { layerId, keyPosition, binding } = keymap.setLayerBinding;
       this.stored[layerId].bindings[keyPosition] = binding!;
+      this.setUnsaved(true);
       return answer({ keymap: { setLayerBinding: 0 } });
+    }
+
+    if (keymap?.setLayerProps) {
+      const { layerId, name } = keymap.setLayerProps;
+
+      // Stock firmware answers OK to an empty name and keeps the old one
+      if (name !== "" || this.info) {
+        this.stored[layerId].name = name;
+      }
+
+      this.setUnsaved(true, true);
+      return answer({ keymap: { setLayerProps: 0 } });
+    }
+
+    if (keymap?.setActivePhysicalLayout !== undefined) {
+      this.activeLayout = keymap.setActivePhysicalLayout;
+      this.setUnsaved(true);
+      return answer({
+        keymap: { setActivePhysicalLayout: { ok: this.keymap() } },
+      });
     }
 
     if (keymap?.addLayer) {
@@ -205,7 +285,7 @@ export class FakeKeyboard {
     }
 
     throw new Error(`Unexpected request ${JSON.stringify(req)}`);
-  };
+  }
 
   // Get the requests that change the keymap
   edits() {
@@ -213,7 +293,9 @@ export class FakeKeyboard {
       keymap?.addLayer ||
       keymap?.removeLayer ||
       keymap?.restoreLayer ||
-      keymap?.setLayerBinding
+      keymap?.setLayerBinding ||
+      keymap?.setLayerProps ||
+      keymap?.setActivePhysicalLayout !== undefined
         ? keymap
         : []
     );

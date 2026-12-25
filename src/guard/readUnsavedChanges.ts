@@ -1,29 +1,33 @@
 import {
+  ErrorConditions,
   MetaError,
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import { readSettingsInfo } from "../device/featureDetect";
 import { call_rpc } from "../rpc/logging";
 
-// Ask the keyboard for unsaved changes. A refused question gives the last known state, and a lost connection throws
+// Ask the keyboard for unsaved changes. Without the settings service a change the keyboard told about before counts too
 export async function readUnsavedChanges(
   conn: RpcConnection,
-  lastKnown: boolean
+  getLastKnown: () => boolean
 ): Promise<boolean> {
-  try {
-    // Prefer the settings service, since it also answers while the keyboard is locked
-    const info = await readSettingsInfo(conn);
-    if (info) {
-      return info.unsaved;
-    }
+  // Prefer the settings service, since it also answers while the keyboard is locked and covers every change
+  const info = await readSettingsInfo(conn);
+  if (info) {
+    return info.unsaved;
+  }
 
+  try {
     const resp = await call_rpc(conn, {
       keymap: { checkUnsavedChanges: true },
     });
-    return resp.keymap?.checkUnsavedChanges ?? lastKnown;
+    return !!resp.keymap?.checkUnsavedChanges || getLastKnown();
   } catch (e) {
-    if (e instanceof MetaError) {
-      return lastKnown;
+    if (
+      e instanceof MetaError &&
+      e.condition === ErrorConditions.UNLOCK_REQUIRED
+    ) {
+      return getLastKnown();
     }
 
     throw e;

@@ -1,59 +1,61 @@
-import { ConfirmDialog } from "../misc/ConfirmDialog";
+import { ConfirmDialog, type DialogButton } from "../misc/ConfirmDialog";
 import type { GuardChoice, GuardState } from "./unsavedGuard";
 
 export interface UnsavedChangesDialogProps {
   state: GuardState;
   locked: boolean;
-  // The name of the half that holds the settings, when the keyboard reports it
-  settingsHalfName?: string;
   onChoice: (choice: GuardChoice) => void;
 }
 
 export const UnsavedChangesDialog = ({
   state,
   locked,
-  settingsHalfName,
   onChoice,
 }: UnsavedChangesDialogProps) => {
   const open = state.phase === "asking" || state.phase === "working";
-  const isRestart = open && state.action.kind === "restart";
+  const checkFailed = state.phase === "asking" && state.checkFailed;
   const error = state.phase === "asking" ? state.error : undefined;
+  // The keyboard refuses a restart while it is locked, so there is nothing to go on to
+  const needsUnlock = locked && open && state.action.kind === "restart";
+
+  const button = (label: string, choice: GuardChoice): DialogButton => ({
+    label,
+    onClick: () => onChoice(choice),
+  });
+
+  let buttons: DialogButton[];
+  if (needsUnlock) {
+    buttons = [];
+  } else if (checkFailed) {
+    buttons = [button("Continue anyway", "leave")];
+  } else if (locked) {
+    buttons = [button("Leave them on the keyboard", "leave")];
+  } else {
+    buttons = [button("Save", "save"), button("Discard", "discard")];
+  }
+
+  let text: string;
+  if (checkFailed) {
+    text = "The app could not check for unsaved changes.";
+  } else if (locked) {
+    text =
+      "The keyboard is using changes that are not saved, and it is locked. Press its Studio unlock key to save or discard them.";
+  } else {
+    text =
+      "The keyboard is using changes that are not saved. They are lost when it loses power or restarts.";
+  }
 
   return (
     <ConfirmDialog
       open={open}
       title="Unsaved changes"
       busy={state.phase === "working"}
-      buttons={
-        locked
-          ? [
-              {
-                label: "Leave them on the keyboard",
-                onClick: () => onChoice("leave"),
-              },
-            ]
-          : [
-              { label: "Save", onClick: () => onChoice("save") },
-              { label: "Discard", onClick: () => onChoice("discard") },
-            ]
-      }
+      buttons={buttons}
       onCancel={() => onChoice("cancel")}
     >
-      {locked ? (
-        <>
-          <p>
-            The keyboard is using changes that are not saved, and it is locked.
-            Press its Studio unlock key to save or discard them.
-          </p>
-          {isRestart && settingsHalfName && (
-            <p>A restart of the {settingsHalfName} half loses them.</p>
-          )}
-        </>
-      ) : (
-        <p>
-          The keyboard is using changes that are not saved. They are lost when
-          it loses power or restarts.
-        </p>
+      <p>{text}</p>
+      {needsUnlock && (
+        <p>The restart needs the unlock too. Press the Studio unlock key.</p>
       )}
       {error && <p role="alert">{error}</p>}
     </ConfirmDialog>

@@ -25,7 +25,7 @@ import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
 import { useNotices } from "../misc/Notices";
 import { useDevice } from "../device/DeviceContext";
 import { ConfirmDialog } from "../misc/ConfirmDialog";
-import { losesLastUnlockKey } from "./unlockKey";
+import { losesLastUnlockKey, type KeymapChange } from "./unlockKey";
 import { produce } from "immer";
 import { deserializeLayoutZoom, LayoutZoom } from "./PhysicalLayout";
 import { useLocalStorageState } from "../misc/useLocalStorageState";
@@ -44,6 +44,7 @@ export default function Keyboard() {
     behaviors,
     layouts,
     selectedPhysicalLayoutIndex,
+    getSelectedPhysicalLayoutIndex,
     setSelectedPhysicalLayoutIndex,
     keymap,
     getKeymap,
@@ -94,6 +95,15 @@ export default function Keyboard() {
     [setKeymap]
   );
 
+  // Check the keymap after every edit before this one, so call it when the edit runs
+  const losesUnlockKey = useCallback(
+    (change: KeymapChange) => {
+      const current = getKeymap();
+      return !!current && losesLastUnlockKey(current, behaviors, change);
+    },
+    [behaviors, getKeymap]
+  );
+
   const doSelectPhysicalLayout = useCallback(
     (i: number) => {
       async function select(index: number) {
@@ -108,12 +118,12 @@ export default function Keyboard() {
         setSelectedPhysicalLayoutIndex(index);
       }
 
-      const oldLayout = selectedPhysicalLayoutIndex;
-      if (i === oldLayout) {
-        return;
-      }
-
       undoRedo?.doIt(async () => {
+        const oldLayout = getSelectedPhysicalLayoutIndex();
+        if (i === oldLayout) {
+          return null;
+        }
+
         await select(i);
         return () => select(oldLayout);
       });
@@ -122,7 +132,7 @@ export default function Keyboard() {
       callKeymap,
       setKeymap,
       undoRedo,
-      selectedPhysicalLayoutIndex,
+      getSelectedPhysicalLayoutIndex,
       setSelectedPhysicalLayoutIndex,
     ]
   );
@@ -156,12 +166,24 @@ export default function Keyboard() {
         });
       }
 
-      async function update() {
+      async function update(confirmed: boolean) {
         const done = await undoRedo?.doIt(async () => {
           // Read the old value here, since an edit queued before this one may have changed it
           const oldBinding = findLayer(getKeymap(), layerId).bindings[
             keyPosition
           ];
+
+          if (
+            !confirmed &&
+            losesUnlockKey({ layerId, keyPosition, binding })
+          ) {
+            // Leave the queue while the user decides
+            setUnlockWarning({
+              label: "Replace anyway",
+              goOn: () => update(true),
+            });
+            return null;
+          }
 
           await setBinding(binding);
           return () => setBinding(oldBinding);
@@ -172,20 +194,14 @@ export default function Keyboard() {
         }
       }
 
-      if (
-        losesLastUnlockKey(keymap, behaviors, { layerId, keyPosition, binding })
-      ) {
-        setUnlockWarning({ label: "Replace anyway", goOn: update });
-      } else {
-        update();
-      }
+      update(false);
     },
     [
       callKeymap,
       editKeymap,
       getKeymap,
       keymap,
-      behaviors,
+      losesUnlockKey,
       resetPicker,
       undoRedo,
       selectedLayerIndex,
@@ -306,26 +322,31 @@ export default function Keyboard() {
 
   const removeLayer = useCallback(() => {
     const layerId = keymap?.layers[selectedLayerIndex]?.id;
-    if (!keymap || layerId === undefined) {
+    if (layerId === undefined) {
       return;
     }
 
-    const remove = () => {
+    const remove = (confirmed: boolean) => {
       undoRedo?.doIt(async () => {
+        if (!confirmed && losesUnlockKey({ removedLayerId: layerId })) {
+          // Leave the queue while the user decides
+          setUnlockWarning({
+            label: "Remove layer anyway",
+            goOn: () => remove(true),
+          });
+          return null;
+        }
+
         const index = await doRemoveLayer(layerId);
         return () => doRestoreLayer(layerId, index);
       }, layerId);
     };
 
-    if (losesLastUnlockKey(keymap, behaviors, { removedLayerId: layerId })) {
-      setUnlockWarning({ label: "Remove layer anyway", goOn: remove });
-    } else {
-      remove();
-    }
+    remove(false);
   }, [
     undoRedo,
     keymap,
-    behaviors,
+    losesUnlockKey,
     selectedLayerIndex,
     doRemoveLayer,
     doRestoreLayer,
@@ -340,6 +361,20 @@ export default function Keyboard() {
           resp?.setLayerProps !== SetLayerPropsResponse.SET_LAYER_PROPS_RESP_OK
         ) {
           throw new UserError("The keyboard could not change the layer's name.");
+        }
+
+        // Read the name back, since a stock firmware accepts an empty name and keeps the old one
+        if (name === "") {
+          const kept = findLayer(
+            (await callKeymap({ getKeymap: true }))?.getKeymap,
+            layerId
+          ).name;
+
+          if (kept !== "") {
+            throw new UserError(
+              `This keyboard's firmware cannot remove the name of a layer. The layer keeps the name "${kept}".`
+            );
+          }
         }
 
         editKeymap((draft) => {
@@ -382,10 +417,7 @@ export default function Keyboard() {
             },
           },
         ]}
-        onCancel={() => {
-          setUnlockWarning(undefined);
-          resetPicker();
-        }}
+        onCancel={() => setUnlockWarning(undefined)}
       >
         <p>
           This is the only key that unlocks the keyboard for this app. Without

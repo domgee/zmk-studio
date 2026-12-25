@@ -115,13 +115,17 @@ describe("call_rpc", () => {
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
-  it("reports a stream that ends as a lost connection", async () => {
+  it("closes the connection when its stream ends", async () => {
     const { conn, encoded } = connect_to(() => undefined);
+
+    const closed = vi.fn();
+    on_unusable(conn, closed);
 
     const call = call_rpc(conn, LOCK_STATE);
     await encoded.close();
 
     await expect(call).rejects.toBeInstanceOf(TransportError);
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it("does not send on a connection that was closed", async () => {

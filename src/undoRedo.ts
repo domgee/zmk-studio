@@ -2,7 +2,8 @@ import { createContext, useCallback, useMemo, useRef, useState } from "react";
 
 export type UndoCallback = () => Promise<void>;
 
-export type DoCallback = () => Promise<UndoCallback>;
+// Gives how to undo the action, or null when it was not applied and must not be recorded
+export type DoCallback = () => Promise<UndoCallback | null>;
 
 interface Action {
   doCb: DoCallback;
@@ -15,7 +16,7 @@ interface Entry extends Action {
 }
 
 export interface UndoRedo {
-  // Run an action and record it when it succeeds. Failures go to onError, and the result tells which happened
+  // Run an action and record it when it succeeds. Failures go to onError, and the result tells whether it was applied
   doIt: (doCb: DoCallback, removedLayerId?: number) => Promise<boolean>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -25,6 +26,10 @@ export interface UndoRedo {
   reset: () => void;
   // Get the layers whose removal can still be undone
   removedLayerIds: () => number[];
+  // Refuse new actions, undo and redo until the returned function is called. Actions started before still finish
+  hold: () => () => void;
+  held: boolean;
+  isHeld: () => boolean;
   // Wait until every action started so far, and those started meanwhile, have finished
   idle: () => Promise<void>;
 }
@@ -36,19 +41,30 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const pending = useRef(0);
   const generation = useRef(0);
-  const [status, setStatus] = useState({ canUndo: false, canRedo: false });
+  const holds = useRef(0);
+  const [status, setStatus] = useState({
+    canUndo: false,
+    canRedo: false,
+    held: false,
+  });
 
   const updateStatus = useCallback(() => {
-    const free = pending.current === 0;
+    const held = holds.current > 0;
+    const free = pending.current === 0 && !held;
     setStatus({
+      held,
       canUndo: free && undoStack.current.length > 0,
       canRedo: free && redoStack.current.length > 0,
     });
   }, []);
 
-  // Run one action at a time. It returns how to record itself, and nothing is recorded when it fails
+  // Run one action at a time. It returns how to record itself, or null when it was not applied
   const enqueue = useCallback(
-    (action: () => Promise<() => void>): Promise<boolean> => {
+    (action: () => Promise<(() => void) | null>): Promise<boolean> => {
+      if (holds.current > 0) {
+        return Promise.resolve(false);
+      }
+
       pending.current++;
       updateStatus();
 
@@ -58,11 +74,11 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
         try {
           const record = await action();
 
-          if (startedIn === generation.current) {
+          if (record && startedIn === generation.current) {
             record();
           }
 
-          return true;
+          return record !== null;
         } catch (e) {
           onError(e);
           return false;
@@ -82,6 +98,9 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
     (doCb: DoCallback, removedLayerId?: number) =>
       enqueue(async () => {
         const undoCb = await doCb();
+        if (!undoCb) {
+          return null;
+        }
 
         return () => {
           undoStack.current = [
@@ -97,7 +116,7 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   const undo = useCallback(async () => {
     await enqueue(async () => {
       if (undoStack.current.length === 0) {
-        return () => {};
+        return null;
       }
 
       const [{ undoCb, ...action }, ...rest] = undoStack.current;
@@ -113,11 +132,14 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   const redo = useCallback(async () => {
     await enqueue(async () => {
       if (redoStack.current.length === 0) {
-        return () => {};
+        return null;
       }
 
       const [action, ...rest] = redoStack.current;
       const undoCb = await action.doCb();
+      if (!undoCb) {
+        return null;
+      }
 
       return () => {
         redoStack.current = rest;
@@ -133,6 +155,22 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
     updateStatus();
   }, [updateStatus]);
 
+  const hold = useCallback(() => {
+    holds.current++;
+    updateStatus();
+
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        holds.current--;
+        updateStatus();
+      }
+    };
+  }, [updateStatus]);
+
+  const isHeld = useCallback(() => holds.current > 0, []);
+
   const removedLayerIds = useCallback(
     () => undoStack.current.flatMap((e) => e.removedLayerId ?? []),
     []
@@ -145,8 +183,18 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   }, []);
 
   return useMemo(
-    () => ({ doIt, undo, redo, reset, removedLayerIds, idle, ...status }),
-    [doIt, undo, redo, reset, removedLayerIds, idle, status]
+    () => ({
+      doIt,
+      undo,
+      redo,
+      reset,
+      removedLayerIds,
+      hold,
+      isHeld,
+      idle,
+      ...status,
+    }),
+    [doIt, undo, redo, reset, removedLayerIds, hold, isHeld, idle, status]
   );
 }
 

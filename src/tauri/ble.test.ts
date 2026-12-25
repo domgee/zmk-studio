@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Listener = (event: { payload: Array<number> }) => void;
+type Listener = (event: { payload: unknown }) => void;
 
 const listeners: Record<string, Listener> = {};
+const ID = 7;
 const invoke = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -19,7 +20,7 @@ import { connect } from "./ble";
 describe("the Tauri BLE transport", () => {
   beforeEach(() => {
     invoke.mockReset();
-    invoke.mockResolvedValue(7);
+    invoke.mockResolvedValue(ID);
 
     for (const name of Object.keys(listeners)) {
       delete listeners[name];
@@ -35,7 +36,7 @@ describe("the Tauri BLE transport", () => {
       Array.from({ length: 20 }, () => i)
     );
     for (const payload of fragments) {
-      listeners["connection_data"]({ payload });
+      listeners["connection_data"]({ payload: { id: ID, data: payload } });
     }
 
     const received: number[] = [];
@@ -51,8 +52,8 @@ describe("the Tauri BLE transport", () => {
     const transport = await connect({ label: "Keyboard", id: "1" });
     const reader = transport.readable.getReader();
 
-    listeners["connection_data"]({ payload: [1, 2, 3] });
-    listeners["connection_disconnected"]({ payload: [] });
+    listeners["connection_data"]({ payload: { id: ID, data: [1, 2, 3] } });
+    listeners["connection_disconnected"]({ payload: ID });
 
     expect((await reader.read()).value).toEqual(new Uint8Array([1, 2, 3]));
     expect((await reader.read()).done).toBe(true);
@@ -66,8 +67,30 @@ describe("the Tauri BLE transport", () => {
     transport.abortController.abort();
 
     expect((await read).done).toBe(true);
-    expect(invoke).toHaveBeenLastCalledWith("transport_close", { id: 7 });
+    expect(invoke).toHaveBeenLastCalledWith("transport_close", { id: ID });
     expect(listeners).toEqual({});
+  });
+
+  it("ignores data and the end of an older connection", async () => {
+    const transport = await connect({ label: "Keyboard", id: "1" });
+    const reader = transport.readable.getReader();
+
+    listeners["connection_data"]({ payload: { id: ID - 1, data: [9] } });
+    listeners["connection_disconnected"]({ payload: ID - 1 });
+    listeners["connection_data"]({ payload: { id: ID, data: [1] } });
+
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+  });
+
+  it("sends with the id of its connection", async () => {
+    const transport = await connect({ label: "Keyboard", id: "1" });
+
+    await transport.writable.getWriter().write(new Uint8Array([1, 2]));
+
+    expect(invoke).toHaveBeenLastCalledWith("transport_send_data", {
+      id: ID,
+      data: [1, 2],
+    });
   });
 
   it("fails the write when the native side cannot send", async () => {

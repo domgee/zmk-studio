@@ -7,7 +7,7 @@ import {
   RpcConnection,
   RpcTimeoutError,
 } from "@zmkfirmware/zmk-studio-ts-client";
-import { ConnectionClosedError, TransportError } from "./errors";
+import { ConnectionClosedError, isConnectionGone, TransportError } from "./errors";
 
 const closed_connections = new WeakSet<RpcConnection>();
 const unusable_handlers = new WeakMap<RpcConnection, (e: Error) => void>();
@@ -17,7 +17,7 @@ export function mark_closed(conn: RpcConnection) {
   closed_connections.add(conn);
 }
 
-// Set what closes the connection when a request gets no answer or the answer to another request
+// Set what closes the connection when a request gets no answer, the answer to another request or a broken stream
 export function on_unusable(conn: RpcConnection, handler: (e: Error) => void) {
   unusable_handlers.set(conn, handler);
 }
@@ -57,11 +57,8 @@ export async function call_rpc(
 
     const error = to_error(e);
 
-    // Close at once, since a late answer would be read by the next request
-    if (
-      error instanceof RpcTimeoutError ||
-      (error instanceof TransportError && error.wrongAnswer)
-    ) {
+    // Close at once, since a late answer would be read by the next request and a broken stream does not recover
+    if (isConnectionGone(error)) {
       mark_closed(conn);
       unusable_handlers.get(conn)?.(error);
     }

@@ -12,7 +12,7 @@ export async function create_transport(
 
   const writable = new WritableStream<Uint8Array>({
     async write(chunk) {
-      await invoke("transport_send_data", new Uint8Array(chunk));
+      await invoke("transport_send_data", { id, data: Array.from(chunk) });
     },
   });
 
@@ -40,11 +40,8 @@ export async function create_transport(
     }
   };
 
-  const add_listener = async (
-    name: string,
-    listener: (event: { payload: Array<number> }) => void
-  ) => {
-    const unlisten = await listen(name, listener);
+  const add_listener = async <T>(name: string, listener: (payload: T) => void) => {
+    const unlisten = await listen<T>(name, ({ payload }) => listener(payload));
 
     // Drop a listener that was registered after the connection had ended
     if (closed) {
@@ -55,13 +52,20 @@ export async function create_transport(
   };
 
   // Enqueue without awaiting anything, since a second fragment can arrive during an await and must not be lost
-  await add_listener("connection_data", ({ payload }) => {
-    if (!closed) {
-      controller.enqueue(new Uint8Array(payload));
+  await add_listener<{ id: number; data: number[] }>(
+    "connection_data",
+    (payload) => {
+      if (!closed && payload.id === id) {
+        controller.enqueue(new Uint8Array(payload.data));
+      }
+    }
+  );
+
+  await add_listener<number>("connection_disconnected", (endedId) => {
+    if (endedId === id) {
+      close();
     }
   });
-
-  await add_listener("connection_disconnected", close);
 
   abortController.signal.addEventListener(
     "abort",

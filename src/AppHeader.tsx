@@ -19,6 +19,8 @@ import type { Half } from "@zmkfirmware/zmk-studio-ts-client/settings";
 export interface AppHeaderProps {
   connectedDeviceLabel?: string;
   unsaved?: boolean;
+  // Block Save and Discard while one of them, or a check before leaving, is running
+  busy?: boolean;
   onSave?: () => void | Promise<void>;
   onDiscard?: () => void | Promise<void>;
   onUndo?: () => Promise<void>;
@@ -37,6 +39,7 @@ export interface AppHeaderProps {
 export const AppHeader = ({
   connectedDeviceLabel,
   unsaved,
+  busy,
   canRedo,
   canUndo,
   onRedo,
@@ -161,7 +164,7 @@ export const AppHeader = ({
         <Tooltip label="Save">
           <Button
             className="flex items-center justify-center p-1.5 rounded enabled:hover:bg-base-300 disabled:opacity-50"
-            isDisabled={!unsaved}
+            isDisabled={!unsaved || busy}
             onPress={onSave}
           >
             <Save className="inline-block w-4 mx-1" aria-label="Save" />
@@ -171,7 +174,7 @@ export const AppHeader = ({
           <Button
             className="flex items-center justify-center p-1.5 rounded enabled:hover:bg-base-300 disabled:opacity-50"
             onPress={onDiscard}
-            isDisabled={!unsaved}
+            isDisabled={!unsaved || busy}
           >
             <Trash2 className="inline-block w-4 mx-1" aria-label="Discard" />
           </Button>

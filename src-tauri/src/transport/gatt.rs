@@ -8,9 +8,11 @@ use std::future::Future;
 use std::time::Duration;
 use uuid::Uuid;
 
-use bluest::{Adapter, ConnectionEvent, Device, DeviceId};
+use bluest::{Adapter, Characteristic, ConnectionEvent, Device, DeviceId};
 
 use tauri::{command, AppHandle, State};
+
+use super::commands::{attempt, emit_data, end_connection, ActiveConnection, ConnectionHandle, ScopedTask};
 
 const SVC_UUID: Uuid = Uuid::from_u128(0x00000000_0196_6107_c967_c5cfb1c2482a);
 const RPC_CHRC_UUID: Uuid = Uuid::from_u128(0x00000001_0196_6107_c967_c5cfb1c2482a);
@@ -37,122 +39,131 @@ where
     Ok(())
 }
 
+// Leave time for the pairing dialog of the system
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+// A subscribed keyboard. The adapter must live as long as the connection
+struct Subscribed {
+    adapter: Adapter,
+    device: Device,
+    characteristic: Characteristic,
+    notify_task: ScopedTask,
+}
+
 #[command]
 pub async fn gatt_connect(
     id: String,
     app_handle: AppHandle,
-    state: State<'_, super::commands::ActiveConnection>,
+    state: State<'_, ActiveConnection>,
 ) -> Result<u64, String> {
+    let device_id = id;
+    let ConnectionHandle { id, mut recv, mut closed } = state.open().await;
+
+    let subscribed = attempt(&mut closed, CONNECT_TIMEOUT, subscribe(&device_id, id, &app_handle)).await;
+    let Subscribed { adapter, device, characteristic, notify_task } = match subscribed {
+        Ok(s) => s,
+        Err(e) => {
+            state.end(id).await;
+            return Err(e);
+        }
+    };
+
+    let ah = app_handle.clone();
+    let disconnect_task = ScopedTask::spawn(async move {
+        // Need to keep adapter from being dropped while active/connected
+        let a = adapter;
+
+        if let Ok(mut events) = a.device_connection_events(&device).await {
+            while let Some(ev) = events.next().await {
+                if ev == ConnectionEvent::Disconnected {
+                    end_connection(&ah, id).await;
+                }
+            }
+        };
+    });
+
+    tauri::async_runtime::spawn(async move {
+        // End these tasks together with this one
+        let _tasks = (notify_task, disconnect_task);
+        let max = max_part_len(characteristic.max_write_len().ok());
+
+        let write_all = async {
+            while let Some(data) = recv.next().await {
+                if let Err(e) = write_chunks(&data, max, |part| characteristic.write(part)).await {
+                    println!("Failed to write to the RPC characteristic: {}", e.message());
+                    break;
+                }
+            }
+        };
+
+        futures::pin_mut!(write_all);
+        select(write_all, closed).await;
+
+        end_connection(&app_handle, id).await;
+    });
+
+    Ok(id)
+}
+
+// Connect to the keyboard and wait for the subscription, or the answer to the first request can be lost
+async fn subscribe(device_id: &str, id: u64, app_handle: &AppHandle) -> Result<Subscribed, String> {
     let adapter = Adapter::default().await.ok_or("Failed to access the BT adapter".to_string())?;
 
     adapter.wait_available().await.map_err(|e| format!("Failed to wait for the BT adapter access: {}", e.message()))?;
 
-    let device_id: DeviceId = serde_json::from_str(&id).unwrap();
-    let d = adapter.open_device(&device_id).await.map_err(|e| format!("Failed to open the device: {}", e.message()))?;
+    let device_id: DeviceId = serde_json::from_str(device_id).map_err(|e| format!("Unknown device: {}", e))?;
+    let device = adapter.open_device(&device_id).await.map_err(|e| format!("Failed to open the device: {}", e.message()))?;
 
-    if !d.is_connected().await {
-        adapter.connect_device(&d).await.map_err(|e| format!("Failed to connect to the device: {}", e.message()))?;
+    if !device.is_connected().await {
+        adapter.connect_device(&device).await.map_err(|e| format!("Failed to connect to the device: {}", e.message()))?;
     }
 
-    let service = d
+    let service = device
         .discover_services_with_uuid(SVC_UUID)
         .await
         .map_err(|e| format!("Failed to find the device services: {}", e.message()))?
         .get(0)
-        .cloned();
+        .cloned()
+        .ok_or("Failed to connect: Unable to locate the required studio GATT service".to_string())?;
 
-    if let Some(s) = service {
-        let char = s
-            .discover_characteristics_with_uuid(RPC_CHRC_UUID)
-            .await
-            .map_err(|e| format!("Failed to find the studio service characteristics: {}", e.message()))?
-            .get(0)
-            .cloned();
+    let characteristic = service
+        .discover_characteristics_with_uuid(RPC_CHRC_UUID)
+        .await
+        .map_err(|e| format!("Failed to find the studio service characteristics: {}", e.message()))?
+        .get(0)
+        .cloned()
+        .ok_or("Failed to connect: Unable to locate the required studio GATT characteristic".to_string())?;
 
-        if let Some(c) = char {
-            use tauri::Emitter;
-
-            let super::commands::WriteHandle { id, mut recv, closed } = state.open().await;
-
-            let (subscribed_tx, subscribed_rx) = oneshot::channel();
-
-            let c2 = c.clone();
-            let ah1 = app_handle.clone();
-            let notify_handle = tauri::async_runtime::spawn(async move {
-                let mut n = match c2.notify().await {
-                    Ok(n) => n,
-                    Err(e) => {
-                        let _ = subscribed_tx.send(Err(format!("Failed to subscribe to the device: {}", e.message())));
-                        return;
-                    }
-                };
-                let _ = subscribed_tx.send(Ok(()));
-
-                while let Some(item) = n.next().await {
-                    match item {
-                        Ok(vn) => {
-                            if let Err(e) = ah1.emit("connection_data", vn) {
-                                println!("Failed to hand RPC data to the frontend: {}", e);
-                            }
-                        }
-                        Err(e) => {
-                            println!("RPC notification stream failed: {}", e.message());
-                            break;
-                        }
-                    }
-                }
-
-                // End the connection, since no answer can arrive anymore
-                super::commands::end_connection(&ah1, id).await;
-            });
-
-            // Wait for the subscription, or the answer to the first request can be lost
-            if let Err(e) = subscribed_rx.await.unwrap_or(Err("Failed to subscribe to the device".to_string())) {
-                state.end(id).await;
-                return Err(e);
+    let (subscribed_tx, subscribed_rx) = oneshot::channel();
+    let c = characteristic.clone();
+    let ah = app_handle.clone();
+    let notify_task = ScopedTask::spawn(async move {
+        let mut n = match c.notify().await {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = subscribed_tx.send(Err(format!("Failed to subscribe to the device: {}", e.message())));
+                return;
             }
+        };
+        let _ = subscribed_tx.send(Ok(()));
 
-            let ah2 = app_handle.clone();
-            let disconnect_handle = tauri::async_runtime::spawn(async move {
-                // Need to keep adapter from being dropped while active/connected
-                let a = adapter;
-
-                if let Ok(mut events) = a.device_connection_events(&d).await {
-                    while let Some(ev) = events.next().await {
-                        if ev == ConnectionEvent::Disconnected {
-                            super::commands::end_connection(&ah2, id).await;
-                        }
-                    }
-                };
-            });
-
-            tauri::async_runtime::spawn(async move {
-                let max = max_part_len(c.max_write_len().ok());
-
-                let write_all = async {
-                    while let Some(data) = recv.next().await {
-                        if let Err(e) = write_chunks(&data, max, |part| c.write(part)).await {
-                            println!("Failed to write to the RPC characteristic: {}", e.message());
-                            break;
-                        }
-                    }
-                };
-
-                futures::pin_mut!(write_all);
-                select(write_all, closed).await;
-
-                disconnect_handle.abort();
-                notify_handle.abort();
-                super::commands::end_connection(&app_handle, id).await;
-            });
-
-            Ok(id)
-        } else {
-            Err("Failed to connect: Unable to locate the required studio GATT characteristic".to_string())
+        while let Some(item) = n.next().await {
+            match item {
+                Ok(vn) => emit_data(&ah, id, &vn),
+                Err(e) => {
+                    println!("RPC notification stream failed: {}", e.message());
+                    break;
+                }
+            }
         }
-    } else {
-        Err("Failed to connect: Unable to locate the required studio GATT service".to_string())
-    }
+
+        // End the connection, since no answer can arrive anymore
+        end_connection(&ah, id).await;
+    });
+
+    subscribed_rx.await.unwrap_or(Err("Failed to subscribe to the device".to_string()))?;
+
+    Ok(Subscribed { adapter, device, characteristic, notify_task })
 }
 
 #[cfg(target_os = "macos")]

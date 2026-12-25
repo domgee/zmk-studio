@@ -10,6 +10,7 @@ export function useUnsavedGuard(deps: GuardDeps, connected: boolean) {
 
   const [guard] = useState(() =>
     createUnsavedGuard({
+      hold: () => latest.current.hold(),
       idle: () => latest.current.idle(),
       hasUnsavedChanges: () => latest.current.hasUnsavedChanges(),
       save: () => latest.current.save(),

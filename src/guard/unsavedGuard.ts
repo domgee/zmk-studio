@@ -1,4 +1,4 @@
-import { errorText } from "../rpc/errors";
+import { errorText, isConnectionGone } from "../rpc/errors";
 
 export type GuardAction =
   | { kind: "close" }
@@ -6,25 +6,35 @@ export type GuardAction =
   | { kind: "disconnect" }
   | { kind: "restart"; half: number };
 
+// Leave means to go on without a request, whatever the keyboard holds
 export type GuardChoice = "save" | "discard" | "leave" | "cancel";
 
 export type GuardState =
   | { phase: "idle" }
   // Wait for running edits and the answer of the keyboard
   | { phase: "checking"; action: GuardAction }
-  // The dialog is open
-  | { phase: "asking"; action: GuardAction; error?: string }
+  // The dialog is open. With checkFailed it is not known whether there are unsaved changes
+  | {
+      phase: "asking";
+      action: GuardAction;
+      error?: string;
+      checkFailed?: boolean;
+    }
   // Save or discard is running, with the dialog still open
-  | { phase: "working"; action: GuardAction };
+  | { phase: "working"; action: GuardAction }
+  // The action itself is running, with the dialog closed
+  | { phase: "leaving"; action: GuardAction };
 
 export interface GuardDeps {
+  // Refuse new edits until the returned function is called
+  hold: () => () => void;
   // Wait until every running edit has been answered
   idle: () => Promise<void>;
-  // Ask the keyboard. It throws when the connection is gone
+  // Ask the keyboard. It throws when the keyboard gives no usable answer
   hasUnsavedChanges: () => Promise<boolean>;
   save: () => Promise<void>;
   discard: () => Promise<void>;
-  proceed: (action: GuardAction) => void;
+  proceed: (action: GuardAction) => Promise<void>;
   report: (e: unknown) => void;
 }
 
@@ -39,18 +49,34 @@ export interface UnsavedGuard {
 
 export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
   let state: GuardState = { phase: "idle" };
+  let release: (() => void) | undefined;
   const listeners = new Set<() => void>();
 
   const getState = () => state;
 
   const setState = (next: GuardState) => {
+    // Keep edits out from the start of the check until the action is done or cancelled
+    if (next.phase === "idle") {
+      release?.();
+      release = undefined;
+    } else {
+      release ??= deps.hold();
+    }
+
     state = next;
     listeners.forEach((l) => l());
   };
 
-  const proceed = (action: GuardAction) => {
+  const proceed = async (action: GuardAction) => {
+    setState({ phase: "leaving", action });
+
+    try {
+      await deps.proceed(action);
+    } catch (e) {
+      deps.report(e);
+    }
+
     setState({ phase: "idle" });
-    deps.proceed(action);
   };
 
   return {
@@ -74,14 +100,20 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
         await deps.idle();
         unsaved = await deps.hasUnsavedChanges();
       } catch (e) {
-        // Go on without the dialog, since nothing can be saved or discarded anymore
         deps.report(e);
+
+        if (!isConnectionGone(e)) {
+          setState({ phase: "asking", action, checkFailed: true });
+          return;
+        }
+
+        // Go on without the dialog, since nothing can be saved or discarded anymore
       }
 
       if (unsaved) {
         setState({ phase: "asking", action });
       } else {
-        proceed(action);
+        await proceed(action);
       }
     },
 
@@ -98,7 +130,7 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
       }
 
       if (choice === "leave") {
-        proceed(action);
+        await proceed(action);
         return;
       }
 
@@ -120,7 +152,7 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
       if (error) {
         setState({ phase: "asking", action, error });
       } else {
-        proceed(action);
+        await proceed(action);
       }
     },
 

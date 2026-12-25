@@ -37,6 +37,12 @@ export class TransportError extends Error {
   }
 }
 
+// Tell whether an error means that the connection cannot be used anymore
+export const isConnectionGone = (e: unknown): boolean =>
+  e instanceof ConnectionClosedError ||
+  e instanceof TransportError ||
+  e instanceof RpcTimeoutError;
+
 // Get the text to show for an error, or undefined when the user already knows
 export function errorText(e: unknown): string | undefined {
   if (e instanceof ConnectionClosedError) {

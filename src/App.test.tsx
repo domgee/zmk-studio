@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SaveChangesErrorCode } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import {
@@ -8,7 +8,12 @@ import {
   StorageState,
   UsbState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { FakeKeyboard } from "./test/fakeKeyboard";
+import {
+  ErrorConditions,
+  MetaError,
+  RpcTimeoutError,
+} from "@zmkfirmware/zmk-studio-ts-client";
+import { FakeKeyboard, PLAIN, UNLOCK } from "./test/fakeKeyboard";
 
 const mocks = vi.hoisted(() => ({
   create_rpc_connection: vi.fn(),
@@ -21,9 +26,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@zmkfirmware/zmk-studio-ts-client", async (original) => ({
   ...(await original<object>()),
   create_rpc_connection: mocks.create_rpc_connection,
-}));
-vi.mock("./rpc/logging", async (original) => ({
-  ...(await original<object>()),
   call_rpc: mocks.call_rpc,
 }));
 vi.mock("./tauri/ble", () => ({
@@ -75,6 +77,17 @@ async function openApp(prepare?: () => void) {
   await click("Port");
   keyboard.requests.length = 0;
 }
+
+// Pick a behavior for the first key, also while the editor is blocked
+const editFirstKey = async (behaviorId = UNLOCK) => {
+  await click(/^(Plain|Unlock)$/);
+  await step(() =>
+    fireEvent.change(screen.getByRole("combobox", { name: "Behavior" }), {
+      target: { value: String(behaviorId) },
+    })
+  );
+};
+const firstKey = () => keyboard.stored[0].bindings[0].behaviorId;
 
 const openMenu = () => click("Keyboard");
 const dialogIsOpen = () => screen.queryByText("Unsaved changes") !== null;
@@ -229,5 +242,190 @@ describe("App", () => {
     expect(screen.queryByText(/to bootloader/)).toBeNull();
     await click("Disconnect");
     expect(dialogIsOpen()).toBe(true);
+  });
+
+  describe("keeps edits out", () => {
+    const button = (name: string) =>
+      screen.getByLabelText(name).closest("button")!;
+
+    it("while it checks for unsaved changes, until the dialog is cancelled", async () => {
+      await openApp(() => (keyboard.unsaved = true));
+      await editFirstKey(PLAIN);
+      const answer = keyboard.delay((r) => !!r.settings?.getInfo);
+
+      await step(() => mocks.events["quit-requested"]({}));
+      await editFirstKey();
+      await step(answer);
+
+      expect(dialogIsOpen()).toBe(true);
+      expect(keyboard.edits()).toEqual([]);
+
+      await click("Cancel");
+      await editFirstKey();
+      expect(firstKey()).toBe(UNLOCK);
+    });
+
+    it("while the restart is sent", async () => {
+      await openApp();
+      const answer = keyboard.delay((r) => !!r.settings?.restart);
+
+      await openMenu();
+      await click("Restart Side half to bootloader");
+      await click("It is on USB, restart");
+      await editFirstKey();
+      await step(answer);
+
+      expect(commands()).toEqual(["restart 1"]);
+      expect(keyboard.edits()).toEqual([]);
+
+      await editFirstKey();
+      expect(firstKey()).toBe(UNLOCK);
+    });
+
+    it.each(["Save", "Discard"])(
+      "during %s, but finishes the edit before it",
+      async (name) => {
+        await openApp(() => {
+          keyboard.unsaved = true;
+          // Keep a second unlock key, so no warning opens
+          keyboard.stored[0].bindings[1].behaviorId = UNLOCK;
+        });
+        const answer = keyboard.delay((r) => !!r.keymap?.setLayerBinding);
+        await editFirstKey();
+
+        await step(() => fireEvent.click(button(name)));
+        expect(button(name).disabled).toBe(true);
+        await editFirstKey();
+        await step(answer);
+
+        expect(keyboard.edits().length).toBe(1);
+        expect(commands()).toEqual([name.toLowerCase()]);
+
+        await editFirstKey(PLAIN);
+        expect(keyboard.edits().length).toBe(2);
+      }
+    );
+
+    it("while the stock settings are restored", async () => {
+      await openApp();
+      const answer = keyboard.delay((r) => !!r.core?.resetSettings);
+
+      await openMenu();
+      await step(() =>
+        fireEvent.click(
+          screen.getByRole("menuitem", { name: "Restore Stock Settings" })
+        )
+      );
+      await step(() =>
+        fireEvent.click(
+          screen.getByRole("button", { name: "Restore Stock Settings" })
+        )
+      );
+      await editFirstKey();
+      await step(answer);
+
+      expect(keyboard.requests.some((r) => r.core?.resetSettings)).toBe(true);
+      expect(keyboard.edits()).toEqual([]);
+    });
+  });
+
+  it("asks after a rename on a stock firmware, whose check does not see it", async () => {
+    await openApp(() => {
+      keyboard.info = null;
+    });
+    await step(() =>
+      fireEvent.click(document.querySelector(".lucide-pencil")!)
+    );
+    await step(() =>
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Base" },
+      })
+    );
+    await step(() => {
+      const dialog = screen.getByText("New Layer Name").closest("dialog")!;
+      fireEvent.click(within(dialog).getByText("Save"));
+    });
+
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(dialogIsOpen()).toBe(true);
+    await click("Discard");
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take a failed info request for a firmware without the service", async () => {
+    await openApp(() => {
+      mocks.call_rpc.mockImplementation((conn, req) =>
+        req.settings?.getInfo
+          ? Promise.reject(new MetaError(ErrorConditions.GENERIC))
+          : keyboard.call(conn, req)
+      );
+    });
+
+    expect(screen.queryByText(/has no settings service/)).toBeNull();
+
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(
+      screen.getByText("The app could not check for unsaved changes.")
+    ).toBeTruthy();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    await click("Continue anyway");
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open the restart dialog for the next connection", async () => {
+    await openApp();
+    await openMenu();
+    await click("Restart Side half to bootloader");
+    expect(screen.getByText("It is on USB, restart")).toBeTruthy();
+
+    await step(() => keyboard.notifications.close());
+    const { info } = keyboard;
+    keyboard = new FakeKeyboard();
+    keyboard.info = info;
+    mocks.create_rpc_connection.mockReturnValue(keyboard.conn);
+    mocks.call_rpc.mockImplementation(keyboard.call);
+    await click("Port");
+
+    expect(screen.getByText("Keyboard")).toBeTruthy();
+    expect(screen.queryByText("It is on USB, restart")).toBeNull();
+  });
+
+  it("closes while locked, and leaves the changes on the keyboard", async () => {
+    await openApp(() => (keyboard.unsaved = true));
+    await step(() => keyboard.setLocked(true));
+
+    await step(() => mocks.events["close"]({ preventDefault: vi.fn() }));
+    await click("Leave them on the keyboard");
+
+    expect(commands()).toEqual([]);
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves after an unlock while the dialog is open", async () => {
+    await openApp(() => (keyboard.unsaved = true));
+    await step(() => keyboard.setLocked(true));
+    await step(() => mocks.events["close"]({ preventDefault: vi.fn() }));
+    expect(screen.queryByText("Discard")).toBeNull();
+
+    await step(() => keyboard.setLocked(false));
+    await click("Save");
+
+    expect(commands()).toEqual(["save"]);
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the connection when a request gets no answer", async () => {
+    await openApp();
+    mocks.call_rpc.mockRejectedValue(new RpcTimeoutError(10));
+
+    await openMenu();
+
+    expect(transportAbort.signal.aborted).toBe(true);
+    expect(
+      screen.getAllByText(
+        "The keyboard did not answer. The connection was closed."
+      ).length
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText(LOST)).toBeNull();
   });
 });

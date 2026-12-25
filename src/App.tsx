@@ -243,10 +243,11 @@ interface WorkspaceProps {
 
 function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const { conn, deviceName, connect, disconnect, reload } = connection;
-  const { reset, idle } = undoRedo;
+  const { reset, idle, hold, isHeld } = undoRedo;
   const { notify, report } = useNotices();
   const lockState = useContext(LockStateContext);
-  const { settingsInfo, refreshInfo, unsaved } = useDevice();
+  const { settingsInfo, refreshInfo, unsaved, getUnsaved, markSaved } =
+    useDevice();
   const [section, setSection] = useState<Section>("keys");
   const [restartHalfId, setRestartHalfId] = useState<number | undefined>(
     undefined
@@ -274,7 +275,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         saveErrorText(resp.keymap?.saveChanges?.err, info?.storageState)
       );
     }
-  }, [conn, idle, refreshInfo, report]);
+
+    markSaved();
+  }, [conn, idle, refreshInfo, markSaved, report]);
 
   const discard = useCallback(async () => {
     await idle();
@@ -290,9 +293,10 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       throw new UserError("The keyboard could not discard the changes.");
     }
 
+    markSaved();
     reset();
     reload();
-  }, [conn, idle, reset, reload]);
+  }, [conn, idle, markSaved, reset, reload]);
 
   const resetSettings = useCallback(async () => {
     await idle();
@@ -306,9 +310,33 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       throw new UserError("The keyboard could not restore its stock settings.");
     }
 
+    markSaved();
     reset();
     reload();
-  }, [conn, idle, reset, reload]);
+  }, [conn, idle, markSaved, reset, reload]);
+
+  // Refuse edits until the request is answered, since a later one would be saved or lost with it unseen
+  const runExclusive = async (request: () => Promise<void>) => {
+    if (isHeld()) {
+      return;
+    }
+
+    const release = hold();
+    try {
+      await request();
+    } catch (e) {
+      report(e);
+    } finally {
+      release();
+    }
+  };
+
+  // Ask again for the next keyboard instead of opening the dialog for it
+  useEffect(() => {
+    if (!conn.conn) {
+      setRestartHalfId(undefined);
+    }
+  }, [conn]);
 
   const findHalf = (id: number | undefined) =>
     settingsInfo?.halves.find((h) => h.id === id);
@@ -331,26 +359,27 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     }
   };
 
-  const proceed = (action: GuardAction) => {
+  const proceed = async (action: GuardAction) => {
     switch (action.kind) {
       case "close":
       case "quit":
-        getCurrentWindow().destroy().catch(report);
+        await getCurrentWindow().destroy();
         break;
       case "disconnect":
         disconnect();
         break;
       case "restart":
-        restart(action.half).catch(report);
+        await restart(action.half);
         break;
     }
   };
 
   const { guard, state: guardState } = useUnsavedGuard(
     {
+      hold,
       idle,
       hasUnsavedChanges: async () =>
-        !!conn.conn && (await readUnsavedChanges(conn.conn, unsaved)),
+        !!conn.conn && (await readUnsavedChanges(conn.conn, getUnsaved)),
       save,
       discard,
       proceed,
@@ -369,7 +398,6 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       <UnsavedChangesDialog
         state={guardState}
         locked={lockState !== LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED}
-        settingsHalfName={findHalf(SETTINGS_HALF_ID)?.name}
         onChoice={guard.choose}
       />
       <RestartDialog
@@ -383,6 +411,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       <ConnectModal
         open={!conn.conn}
         transports={TRANSPORTS}
+        onConnecting={disconnect}
         onTransportCreated={connect}
       />
       <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
@@ -395,14 +424,15 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         <AppHeader
           connectedDeviceLabel={deviceName}
           unsaved={unsaved}
+          busy={undoRedo.held}
           canUndo={undoRedo.canUndo}
           canRedo={undoRedo.canRedo}
           onUndo={undoRedo.undo}
           onRedo={undoRedo.redo}
-          onSave={() => save().catch(report)}
-          onDiscard={() => discard().catch(report)}
+          onSave={() => runExclusive(save)}
+          onDiscard={() => runExclusive(discard)}
           onDisconnect={() => guard.request({ kind: "disconnect" })}
-          onResetSettings={() => resetSettings().catch(report)}
+          onResetSettings={() => runExclusive(resetSettings)}
           halves={settingsInfo?.halves}
           onRestart={({ id }) => setRestartHalfId(id)}
           onMenuOpened={() => refreshInfo().catch(report)}
@@ -412,13 +442,22 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           selected={section}
           onSelected={setSection}
         />
-        {section === "keys" ? (
-          <Keyboard />
-        ) : (
-          <p className="p-4 bg-base-300">
-            This version of the app cannot edit combos yet.
-          </p>
-        )}
+        <div
+          className={`grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] min-w-0 min-h-0 ${
+            undoRedo.held ? "opacity-50" : ""
+          }`}
+          aria-disabled={undoRedo.held}
+          // React 18 has no type for this attribute
+          {...(undoRedo.held ? { inert: "" } : {})}
+        >
+          {section === "keys" ? (
+            <Keyboard />
+          ) : (
+            <p className="p-4 bg-base-300">
+              This version of the app cannot edit combos yet.
+            </p>
+          )}
+        </div>
         <AppFooter
           noSettingsService={settingsInfo === null}
           onShowAbout={() => setShowAbout(true)}

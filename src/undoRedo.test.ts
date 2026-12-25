@@ -150,4 +150,44 @@ describe("useUndoRedo", () => {
 
     expect(history.current).toMatchObject({ canUndo: false, canRedo: false });
   });
+
+  it("refuses new actions, undo and redo while it is held, but finishes the running one", async () => {
+    const { history } = setUp();
+    const gate = deferred();
+    const undoCb = vi.fn(async () => {});
+    const refused = vi.fn(async () => async () => {});
+    let release!: () => void;
+
+    await act(async () => {
+      history.current.doIt(async () => {
+        await gate.promise;
+        return undoCb;
+      });
+      release = history.current.hold();
+      expect(await history.current.doIt(refused)).toBe(false);
+      gate.resolve();
+      await history.current.idle();
+      await history.current.undo();
+    });
+
+    expect(refused).not.toHaveBeenCalled();
+    expect(undoCb).not.toHaveBeenCalled();
+    expect(history.current).toMatchObject({ held: true, canUndo: false });
+
+    act(release);
+    expect(history.current).toMatchObject({ held: false, canUndo: true });
+  });
+
+  it("does not record an action that was not applied", async () => {
+    const { history, onError } = setUp();
+
+    let done: boolean | undefined;
+    await act(async () => {
+      done = await history.current.doIt(async () => null);
+    });
+
+    expect(done).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(history.current.canUndo).toBe(false);
+  });
 });

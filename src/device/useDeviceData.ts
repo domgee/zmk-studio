@@ -114,10 +114,22 @@ function useLayouts() {
     setSelectedPhysicalLayoutIndex(response?.activeLayoutIndex || 0);
   }
 
+  const latest = useRef(selectedPhysicalLayoutIndex);
+  latest.current = selectedPhysicalLayoutIndex;
+
+  // Get the layout the keyboard uses after every finished change, also before React has rendered it
+  const getSelectedPhysicalLayoutIndex = useCallback(() => latest.current, []);
+
+  const selectPhysicalLayoutIndex = useCallback((index: number) => {
+    latest.current = index;
+    setSelectedPhysicalLayoutIndex(index);
+  }, []);
+
   return {
     layouts: response?.layouts,
     selectedPhysicalLayoutIndex,
-    setSelectedPhysicalLayoutIndex,
+    getSelectedPhysicalLayoutIndex,
+    setSelectedPhysicalLayoutIndex: selectPhysicalLayoutIndex,
   };
 }
 
@@ -150,6 +162,7 @@ function useSettingsInfo() {
   const connection = useContext(ConnectionContext);
   const { notify, report } = useNotices();
 
+  // Undefined while it is not known, which is also the case after a failed request. Null when the firmware lacks the service
   const [settingsInfo, setSettingsInfo] = useState<Info | null | undefined>(
     undefined
   );
@@ -177,15 +190,7 @@ function useSettingsInfo() {
     let ignore = false;
 
     async function load(rpc: RpcConnection) {
-      let info: Info | null = null;
-      try {
-        info = await readSettingsInfo(rpc);
-      } catch (e) {
-        if (!ignore) {
-          report(e);
-        }
-      }
-
+      const info = await readSettingsInfo(rpc);
       if (ignore) {
         return;
       }
@@ -210,7 +215,11 @@ function useSettingsInfo() {
       }
     }
 
-    load(connection.conn);
+    load(connection.conn).catch((e) => {
+      if (!ignore) {
+        report(e);
+      }
+    });
 
     return () => {
       ignore = true;
@@ -221,36 +230,49 @@ function useSettingsInfo() {
 }
 
 // Keep the last state the keyboard told, also while it is locked and refuses the question
-function useUnsaved(settingsInfo: Info | null | undefined): boolean {
+function useUnsaved(settingsInfo: Info | null | undefined) {
   const connection = useContext(ConnectionContext);
   const [checked] = useConnectedDeviceData<boolean>(
     { keymap: { checkUnsavedChanges: true } },
     (r) => r.keymap?.checkUnsavedChanges,
     true
   );
-  const [unsaved, setUnsaved] = useState(false);
+  const [unsaved, setUnsavedState] = useState(false);
+  const latest = useRef(false);
+
+  const setUnsaved = useCallback((value: boolean) => {
+    latest.current = value;
+    setUnsavedState(value);
+  }, []);
+
+  // Get the state the keyboard told last, also before React has rendered it
+  const getUnsaved = useCallback(() => latest.current, []);
+
+  // Call after a successful save, discard or reset, since a stock firmware does not tell that a reset cleared the changes
+  const markSaved = useCallback(() => setUnsaved(false), [setUnsaved]);
 
   useSub("rpc_notification.keymap.unsavedChangesStatusChanged", setUnsaved);
 
+  // Let this answer only add changes, since a stock firmware leaves out renamed layers
   useEffect(() => {
-    if (checked !== undefined) {
-      setUnsaved(checked);
+    if (checked) {
+      setUnsaved(true);
     }
-  }, [checked]);
+  }, [checked, setUnsaved]);
 
   useEffect(() => {
     if (settingsInfo) {
       setUnsaved(settingsInfo.unsaved);
     }
-  }, [settingsInfo]);
+  }, [settingsInfo, setUnsaved]);
 
   useEffect(() => {
     if (!connection.conn) {
       setUnsaved(false);
     }
-  }, [connection]);
+  }, [connection, setUnsaved]);
 
-  return unsaved;
+  return { unsaved, getUnsaved, markSaved };
 }
 
 export function useDeviceData() {
@@ -271,7 +293,7 @@ export function useDeviceData() {
     behaviors,
     ...layouts,
     ...keymap,
-    unsaved,
+    ...unsaved,
     selectedLayerIndex,
     setSelectedLayerIndex,
   };
