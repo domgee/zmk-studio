@@ -12,10 +12,16 @@ import type {
   Layer,
   SaveChangesErrorCode,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
-import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import {
+  FeatureId,
+  Info,
+  type Combo,
+  type WriteSlotResponse,
+} from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 export const PLAIN = 1;
 export const UNLOCK = 2;
+export const KEY_PRESS = 3;
 
 type FakeRequest = Omit<Request, "requestId">;
 
@@ -34,6 +40,18 @@ const plainKeys = (): BehaviorBinding[] =>
     param2: 0,
   }));
 
+// Describe a firmware with combos, whose limits differ from those of the real keyboards
+export const infoWithCombos = (slotCount: number) =>
+  Info.fromPartial({
+    features: [{ id: FeatureId.FEATURE_COMBOS, slotCount }],
+    limits: {
+      comboMaxKeys: KEY_COUNT,
+      comboWindowMinMs: 5,
+      comboWindowMaxMs: 400,
+      comboIdleMaxMs: 900,
+    },
+  });
+
 // Answer requests one at a time like the firmware does. Layers keep their content while they are removed
 export class FakeKeyboard {
   // Close this controller to lose the connection
@@ -49,6 +67,17 @@ export class FakeKeyboard {
   readonly behaviors = [
     describeBehavior(PLAIN, "Plain"),
     describeBehavior(UNLOCK, "Studio Unlock"),
+    {
+      ...describeBehavior(KEY_PRESS, "Key Press"),
+      metadata: [
+        {
+          param1: [
+            { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 4095 } },
+          ],
+          param2: [],
+        },
+      ],
+    },
   ];
   // Without the settings service the firmware behaves like stock ZMK
   info: Info | null = null;
@@ -61,6 +90,9 @@ export class FakeKeyboard {
   private queue: Promise<unknown> = Promise.resolve();
   private gates: [(req: FakeRequest) => boolean, Promise<void>][] = [];
   saveError: SaveChangesErrorCode | undefined;
+  combos = new Map<number, Combo>();
+  // Set to refuse the next write of a combo
+  writeStatus: WriteSlotResponse | undefined;
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
   nextLayerId: number | undefined;
@@ -120,7 +152,10 @@ export class FakeKeyboard {
     });
 
     const isSecured =
-      keymap || behaviors || core?.resetSettings || settings?.restart;
+      keymap ||
+      behaviors ||
+      core?.resetSettings ||
+      (settings && !settings.getInfo);
     if (this.locked && isSecured) {
       throw new MetaError(ErrorConditions.UNLOCK_REQUIRED);
     }
@@ -155,6 +190,33 @@ export class FakeKeyboard {
 
       if (settings.restart) {
         return answer({ settings: { restart: 0 } });
+      }
+
+      if (settings.readSlots) {
+        const slots = [...this.combos].map(([slot, combo]) => ({
+          slot,
+          combo: structuredClone(combo),
+        }));
+        return answer({ settings: { readSlots: { status: 0, slots } } });
+      }
+
+      if (settings.writeSlot) {
+        const status = this.writeStatus ?? 0;
+        this.writeStatus = undefined;
+
+        if (status === 0) {
+          const { slot, combo } = settings.writeSlot;
+          this.combos.set(slot, structuredClone(combo!));
+          this.setUnsaved(true);
+        }
+
+        return answer({ settings: { writeSlot: status } });
+      }
+
+      if (settings.clearSlot) {
+        this.combos.delete(settings.clearSlot.slot);
+        this.setUnsaved(true);
+        return answer({ settings: { clearSlot: 0 } });
       }
 
       return answer({
@@ -263,6 +325,7 @@ export class FakeKeyboard {
       const id = this.nextLayerId ?? free;
       this.nextLayerId = undefined;
       this.order.push(id);
+      this.combos.forEach((c) => (c.layerMask &= ~(1 << id)));
 
       return answer({
         keymap: {
@@ -285,6 +348,13 @@ export class FakeKeyboard {
     }
 
     throw new Error(`Unexpected request ${JSON.stringify(req)}`);
+  }
+
+  // Get the requests that change a combo
+  comboEdits() {
+    return this.requests.flatMap(({ settings }) =>
+      settings?.writeSlot || settings?.clearSlot ? settings : []
+    );
   }
 
   // Get the requests that change the keymap

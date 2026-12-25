@@ -25,6 +25,7 @@ import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
 import { useNotices } from "../misc/Notices";
 import { useDevice } from "../device/DeviceContext";
 import { ConfirmDialog } from "../misc/ConfirmDialog";
+import { namedLayers } from "./namedLayers";
 import { losesLastUnlockKey, type KeymapChange } from "./unlockKey";
 import { produce } from "immer";
 import { deserializeLayoutZoom, LayoutZoom } from "./PhysicalLayout";
@@ -51,6 +52,7 @@ export default function Keyboard() {
     setKeymap,
     selectedLayerIndex,
     setSelectedLayerIndex,
+    refreshCombos,
   } = useDevice();
 
   const [keymapScale, setKeymapScale] = useLocalStorageState<LayoutZoom>("keymapScale", "auto", {
@@ -67,7 +69,7 @@ export default function Keyboard() {
 
   const conn = useContext(ConnectionContext);
   const undoRedo = useContext(UndoRedoContext);
-  const { notify } = useNotices();
+  const { notify, report } = useNotices();
 
   useEffect(() => {
     setSelectedKeyPosition(undefined);
@@ -254,8 +256,11 @@ export default function Keyboard() {
     });
     setSelectedLayerIndex(index);
 
+    // The keyboard takes a reused layer id out of the combos that had it
+    await refreshCombos().catch(report);
+
     return { index, layerId: layer.id };
-  }, [callKeymap, editKeymap, setSelectedLayerIndex]);
+  }, [callKeymap, editKeymap, refreshCombos, report, setSelectedLayerIndex]);
 
   // Remove a layer and get the index it had
   const doRemoveLayer = useCallback(
@@ -393,16 +398,6 @@ export default function Keyboard() {
     [callKeymap, editKeymap, getKeymap, undoRedo]
   );
 
-  useEffect(() => {
-    if (!keymap?.layers) return;
-
-    const layers = keymap.layers.length - 1;
-
-    if (selectedLayerIndex > layers) {
-      setSelectedLayerIndex(layers);
-    }
-  }, [keymap, selectedLayerIndex, setSelectedLayerIndex]);
-
   return (
     <div className="grid grid-cols-[auto_1fr] grid-rows-[1fr_minmax(10em,auto)] bg-base-300 max-w-full min-w-0 min-h-0">
       <ConfirmDialog
@@ -492,10 +487,7 @@ export default function Keyboard() {
             key={pickerVersion}
             binding={selectedBinding}
             behaviors={Object.values(behaviors)}
-            layers={keymap.layers.map(({ id, name }, li) => ({
-              id,
-              name: name || li.toLocaleString(),
-            }))}
+            layers={namedLayers(keymap)}
             onBindingChanged={doUpdateBinding}
           />
         </div>

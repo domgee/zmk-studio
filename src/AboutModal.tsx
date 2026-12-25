@@ -45,6 +45,8 @@ import { ExternalLink } from "./misc/ExternalLink";
 
 export interface AboutModalProps {
   open: boolean;
+  // How long the last load of saved settings took on the keyboard. Zero before the first load
+  lastApplyUs?: number;
   onClose: () => void;
 }
 
@@ -175,7 +177,11 @@ const sponsors = [
   },
 ];
 
-export const AboutModal = ({ open, onClose }: AboutModalProps) => {
+export const AboutModal = ({
+  open,
+  lastApplyUs,
+  onClose,
+}: AboutModalProps) => {
   const ref = useModalRef(open, true);
 
   return (
@@ -199,6 +205,11 @@ export const AboutModal = ({ open, onClose }: AboutModalProps) => {
           Close
         </button>
       </div>
+      {!!lastApplyUs && (
+        <p className="py-1">
+          Last settings load: {(lastApplyUs / 1000).toFixed(1)} ms
+        </p>
+      )}
       <div>
         <p className="py-1 mr-2">
           ZMK Studio is made possible thanks to the generous donation of time

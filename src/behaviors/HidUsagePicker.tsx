@@ -79,7 +79,7 @@ enum Mods {
   RightGUI = 0x80,
 }
 
-const mod_labels: Record<Mods, string> = {
+export const mod_labels: Record<Mods, string> = {
   [Mods.LeftControl]: "L Ctrl",
   [Mods.LeftShift]: "L Shift",
   [Mods.LeftAlt]: "L Alt",
@@ -90,7 +90,7 @@ const mod_labels: Record<Mods, string> = {
   [Mods.RightGUI]: "R GUI",
 };
 
-const all_mods = [
+export const all_mods = [
   Mods.LeftControl,
   Mods.LeftShift,
   Mods.LeftAlt,

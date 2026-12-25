@@ -13,7 +13,12 @@ import {
   MetaError,
   RpcTimeoutError,
 } from "@zmkfirmware/zmk-studio-ts-client";
-import { FakeKeyboard, PLAIN, UNLOCK } from "./test/fakeKeyboard";
+import {
+  FakeKeyboard,
+  infoWithCombos,
+  PLAIN,
+  UNLOCK,
+} from "./test/fakeKeyboard";
 
 const mocks = vi.hoisted(() => ({
   create_rpc_connection: vi.fn(),
@@ -326,6 +331,79 @@ describe("App", () => {
 
       expect(keyboard.requests.some((r) => r.core?.resetSettings)).toBe(true);
       expect(keyboard.edits()).toEqual([]);
+    });
+  });
+
+  describe("with combos", () => {
+    const openCombos = async () => {
+      await openApp(() => {
+        keyboard.info = infoWithCombos(4);
+        keyboard.info.lastApplyUs = 2345;
+        keyboard.combos.set(0, {
+          keyPositions: [0, 1],
+          binding: { behaviorId: PLAIN, param1: 0, param2: 0 },
+          layerMask: 1,
+          windowMs: 50,
+          idleMs: 0,
+          releaseOnLastKey: false,
+          enabled: true,
+        });
+      });
+      await click("Combos");
+      await click(/^1\. Plain$/);
+    };
+
+    it("reads them again after a discard, and undoes nothing before it", async () => {
+      await openCombos();
+      await click("On");
+      expect(keyboard.combos.get(0)!.enabled).toBe(false);
+
+      // The keyboard goes back to its saved combos
+      keyboard.combos.get(0)!.enabled = true;
+      await step(() =>
+        fireEvent.click(screen.getByLabelText("Discard").closest("button")!)
+      );
+
+      expect(commands()).toEqual(["discard"]);
+      expect(screen.queryByText("Off")).toBeNull();
+      expect(
+        screen.getByLabelText("Undo").closest("button")!.disabled
+      ).toBe(true);
+    });
+
+    it("undoes an edit of a combo while the keys are shown", async () => {
+      await openCombos();
+      await click("On");
+      await click("Keys");
+
+      await step(() =>
+        fireEvent.click(screen.getByLabelText("Undo").closest("button")!)
+      );
+
+      expect(keyboard.combos.get(0)!.enabled).toBe(true);
+    });
+
+    it("refuses edits during a save", async () => {
+      await openCombos();
+      await click("On");
+      const answer = keyboard.delay((r) => !!r.keymap?.saveChanges);
+
+      await step(() =>
+        fireEvent.click(screen.getByLabelText("Save").closest("button")!)
+      );
+      await click("On");
+      await step(answer);
+
+      expect(keyboard.comboEdits()).toHaveLength(1);
+      expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(false);
+    });
+
+    it("tells how long the keyboard took to load its settings", async () => {
+      await openCombos();
+
+      await click(/About/);
+
+      expect(screen.getByText("Last settings load: 2.3 ms")).toBeTruthy();
     });
   });
 

@@ -28,6 +28,7 @@ import {
   connect as tauri_serial_connect,
   list_devices as serial_list_devices,
 } from "./tauri/serial";
+import { CombosSection } from "./combos/CombosSection";
 import Keyboard from "./keyboard/Keyboard";
 import { DeviceProvider, useDevice } from "./device/DeviceContext";
 import { SectionTabs, type Section } from "./SectionTabs";
@@ -414,7 +415,11 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         onConnecting={disconnect}
         onTransportCreated={connect}
       />
-      <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
+      <AboutModal
+        open={showAbout}
+        lastApplyUs={settingsInfo?.lastApplyUs}
+        onClose={() => setShowAbout(false)}
+      />
       <LicenseNoticeModal
         open={showLicenseNotice}
         onClose={() => setShowLicenseNotice(false)}
@@ -450,13 +455,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           // React 18 has no type for this attribute
           {...(undoRedo.held ? { inert: "" } : {})}
         >
-          {section === "keys" ? (
-            <Keyboard />
-          ) : (
-            <p className="p-4 bg-base-300">
-              This version of the app cannot edit combos yet.
-            </p>
-          )}
+          {section === "keys" ? <Keyboard /> : <CombosSection />}
         </div>
         <AppFooter
           noSettingsService={settingsInfo === null}

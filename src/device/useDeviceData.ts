@@ -16,6 +16,7 @@ import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type { Keymap } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
+import { useCombos } from "../combos/useCombos";
 import { useNotices } from "../misc/Notices";
 import { ConnectionContext } from "../rpc/ConnectionContext";
 import { LockStateContext } from "../rpc/LockStateContext";
@@ -281,6 +282,7 @@ export function useDeviceData() {
   const behaviors = useBehaviors();
   const layouts = useLayouts();
   const keymap = useKeymap();
+  const combos = useCombos(info.settingsInfo);
   const unsaved = useUnsaved(info.settingsInfo);
   const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
 
@@ -288,11 +290,19 @@ export function useDeviceData() {
     setSelectedLayerIndex(0);
   }, [connection]);
 
+  const lastLayerIndex = keymap.keymap && keymap.keymap.layers.length - 1;
+  useEffect(() => {
+    if (lastLayerIndex !== undefined && selectedLayerIndex > lastLayerIndex) {
+      setSelectedLayerIndex(lastLayerIndex);
+    }
+  }, [lastLayerIndex, selectedLayerIndex]);
+
   return {
     ...info,
     behaviors,
     ...layouts,
     ...keymap,
+    ...combos,
     ...unsaved,
     selectedLayerIndex,
     setSelectedLayerIndex,

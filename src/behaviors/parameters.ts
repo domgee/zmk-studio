@@ -1,4 +1,7 @@
-import { BehaviorParameterValueDescription } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
+import {
+  BehaviorBindingParametersSet,
+  BehaviorParameterValueDescription,
+} from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 import { hid_usage_page_and_id_from_usage } from "../hid-usages";
 
 export function validateValue(
@@ -29,4 +32,28 @@ export function validateValue(
   });
 
   return !!matchingValue || (value === 0 && (!values || values.length === 0));
+}
+
+export function validateBinding(
+  metadata: BehaviorBindingParametersSet[],
+  layerIds: number[],
+  param1?: number,
+  param2?: number
+): boolean {
+  if (
+    (param1 === undefined || param1 === 0) &&
+    metadata.every((s) => !s.param1 || s.param1.length === 0)
+  ) {
+    return true;
+  }
+
+  let matchingSet = metadata.find((s) =>
+    validateValue(layerIds, param1, s.param1)
+  );
+
+  if (!matchingSet) {
+    return false;
+  }
+
+  return validateValue(layerIds, param2, matchingSet.param2);
 }

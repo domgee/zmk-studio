@@ -1,42 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 
-import {
-  GetBehaviorDetailsResponse,
-  BehaviorBindingParametersSet,
-} from "@zmkfirmware/zmk-studio-ts-client/behaviors";
+import { GetBehaviorDetailsResponse } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 import { BehaviorBinding } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import { BehaviorParametersPicker } from "./BehaviorParametersPicker";
-import { validateValue } from "./parameters";
+import { validateBinding } from "./parameters";
 
 export interface BehaviorBindingPickerProps {
   binding: BehaviorBinding;
   behaviors: GetBehaviorDetailsResponse[];
   layers: { id: number; name: string }[];
   onBindingChanged: (binding: BehaviorBinding) => void;
-}
-
-function validateBinding(
-  metadata: BehaviorBindingParametersSet[],
-  layerIds: number[],
-  param1?: number,
-  param2?: number
-): boolean {
-  if (
-    (param1 === undefined || param1 === 0) &&
-    metadata.every((s) => !s.param1 || s.param1.length === 0)
-  ) {
-    return true;
-  }
-
-  let matchingSet = metadata.find((s) =>
-    validateValue(layerIds, param1, s.param1)
-  );
-
-  if (!matchingSet) {
-    return false;
-  }
-
-  return validateValue(layerIds, param2, matchingSet.param2);
+  // Called while the choice still lacks a valid parameter
+  onIncompleteBinding?: (binding: BehaviorBinding) => void;
 }
 
 export const BehaviorBindingPicker = ({
@@ -44,6 +19,7 @@ export const BehaviorBindingPicker = ({
   layers,
   behaviors,
   onBindingChanged,
+  onIncompleteBinding,
 }: BehaviorBindingPickerProps) => {
   const [behaviorId, setBehaviorId] = useState(binding.behaviorId);
   const [param1, setParam1] = useState<number | undefined>(binding.param1);
@@ -76,6 +52,12 @@ export const BehaviorBindingPicker = ({
       return;
     }
 
+    const newBinding = {
+      behaviorId,
+      param1: param1 || 0,
+      param2: param2 || 0,
+    };
+
     if (
       validateBinding(
         metadata,
@@ -84,11 +66,9 @@ export const BehaviorBindingPicker = ({
         param2
       )
     ) {
-      onBindingChanged({
-        behaviorId,
-        param1: param1 || 0,
-        param2: param2 || 0,
-      });
+      onBindingChanged(newBinding);
+    } else {
+      onIncompleteBinding?.(newBinding);
     }
   }, [behaviorId, param1, param2]);
 
@@ -112,6 +92,7 @@ export const BehaviorBindingPicker = ({
             setParam2(0);
           }}
         >
+          {!metadata && <option value={behaviorId}>Unknown</option>}
           {sortedBehaviors.map((b) => (
             <option key={b.id} value={b.id}>
               {b.displayName}
