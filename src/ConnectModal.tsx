@@ -1,19 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { RpcTransport } from "@zmkfirmware/zmk-studio-ts-client/transport/index";
-import { UserCancelledError } from "@zmkfirmware/zmk-studio-ts-client/transport/errors";
 import type { AvailableDevice } from "./tauri/index";
 import { Bluetooth, RefreshCw } from "lucide-react";
 import { Key, ListBox, ListBoxItem, Selection } from "react-aria-components";
 import { useModalRef } from "./misc/useModalRef";
-import { ExternalLink } from "./misc/ExternalLink";
 import { GenericModal } from "./GenericModal";
 
 export type TransportFactory = {
   label: string;
   isWireless?: boolean;
-  connect?: () => Promise<RpcTransport>;
-  pick_and_connect?: {
+  pick_and_connect: {
     list: () => Promise<Array<AvailableDevice>>;
     connect: (dev: AvailableDevice) => Promise<RpcTransport>;
   };
@@ -39,12 +36,8 @@ function deviceList(
   async function LoadEm() {
     setRefreshing(true);
     let entries: Array<[TransportFactory, AvailableDevice]> = [];
-    for (const t of transports.filter((t) => t.pick_and_connect)) {
-      const devices = await t.pick_and_connect?.list();
-      if (!devices) {
-        continue;
-      }
-
+    for (const t of transports) {
+      const devices = await t.pick_and_connect.list();
       entries.push(
         ...devices.map<[TransportFactory, AvailableDevice]>((d) => {
           return [t, d];
@@ -78,7 +71,7 @@ function deviceList(
       const dev = devices.find(([_t, d]) => keys.has(d.id));
       if (dev) {
         dev[0]
-          .pick_and_connect!.connect(dev[1])
+          .pick_and_connect.connect(dev[1])
           .then(onTransportCreated)
           .catch((e) => alert(e));
       }
@@ -127,152 +120,6 @@ function deviceList(
   );
 }
 
-function simpleDevicePicker(
-  transports: TransportFactory[],
-  onTransportCreated: (t: RpcTransport) => void
-) {
-  const [availableDevices, setAvailableDevices] = useState<
-    AvailableDevice[] | undefined
-  >(undefined);
-  const [selectedTransport, setSelectedTransport] = useState<
-    TransportFactory | undefined
-  >(undefined);
-
-  useEffect(() => {
-    if (!selectedTransport) {
-      setAvailableDevices(undefined);
-      return;
-    }
-
-    let ignore = false;
-
-    if (selectedTransport.connect) {
-      async function connectTransport() {
-        try {
-          const transport = await selectedTransport?.connect?.();
-
-          if (!ignore) {
-            if (transport) {
-              onTransportCreated(transport);
-            }
-            setSelectedTransport(undefined);
-          }
-        } catch (e) {
-          if (!ignore) {
-            console.error(e);
-            if (e instanceof Error && !(e instanceof UserCancelledError)) {
-              alert(e.message);
-            }
-            setSelectedTransport(undefined);
-          }
-        }
-      }
-
-      connectTransport();
-    } else {
-      async function loadAvailableDevices() {
-        const devices = await selectedTransport?.pick_and_connect?.list();
-
-        if (!ignore) {
-          setAvailableDevices(devices);
-        }
-      }
-
-      loadAvailableDevices();
-    }
-
-    return () => {
-      ignore = true;
-    };
-  }, [selectedTransport]);
-
-  let connections = transports.map((t) => (
-    <li key={t.label} className="list-none">
-      <button
-        className="bg-base-300 hover:bg-primary hover:text-primary-content rounded px-2 py-1"
-        type="button"
-        onClick={async () => setSelectedTransport(t)}
-      >
-        {t.label}
-      </button>
-    </li>
-  ));
-  return (
-    <div>
-      <p className="text-sm">Select a connection type.</p>
-      <ul className="flex gap-2 pt-2">{connections}</ul>
-      {selectedTransport && availableDevices && (
-        <ul>
-          {availableDevices.map((d) => (
-            <li
-              key={d.id}
-              className="m-1 p-1"
-              onClick={async () => {
-                onTransportCreated(
-                  await selectedTransport!.pick_and_connect!.connect(d)
-                );
-                setSelectedTransport(undefined);
-              }}
-            >
-              {d.label}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function noTransportsOptionsPrompt() {
-  return (
-    <div className="m-4 flex flex-col gap-2">
-      <p>
-        Your browser is not supported. ZMK Studio uses either{" "}
-        <ExternalLink href="https://caniuse.com/web-serial">
-          Web Serial
-        </ExternalLink>{" "}
-        or{" "}
-        <ExternalLink href="https://caniuse.com/web-bluetooth">
-          Web Bluetooth
-        </ExternalLink>{" "}
-        (Linux only) to connect to ZMK devices.
-      </p>
-
-      <div>
-        <p>To use ZMK Studio, either:</p>
-        <ul className="list-disc list-inside">
-          <li>
-            Use a browser that supports the above web technologies, e.g.
-            Chrome/Edge, or
-          </li>
-          <li>
-            Download our{" "}
-            <ExternalLink href="/download">
-              cross platform application
-            </ExternalLink>
-            .
-          </li>
-        </ul>
-      </div>
-    </div>
-  );
-}
-
-function connectOptions(
-  transports: TransportFactory[],
-  onTransportCreated: (t: RpcTransport) => void,
-  open?: boolean
-) {
-  const useSimplePicker = useMemo(
-    () => transports.every((t) => !t.pick_and_connect),
-    [transports]
-  );
-
-  return useSimplePicker
-    ? simpleDevicePicker(transports, onTransportCreated)
-    : deviceList(open || false, transports, onTransportCreated);
-}
-
 export const ConnectModal = ({
   open,
   transports,
@@ -280,14 +127,10 @@ export const ConnectModal = ({
 }: ConnectModalProps) => {
   const dialog = useModalRef(open || false, false, false);
 
-  const haveTransports = useMemo(() => transports.length > 0, [transports]);
-
   return (
     <GenericModal ref={dialog} className="max-w-xl">
       <h1 className="text-xl">Welcome to ZMK Studio</h1>
-      {haveTransports
-        ? connectOptions(transports, onTransportCreated, open)
-        : noTransportsOptionsPrompt()}
+      {deviceList(open || false, transports, onTransportCreated)}
     </GenericModal>
   );
 };
