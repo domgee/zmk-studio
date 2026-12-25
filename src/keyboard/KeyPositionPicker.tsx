@@ -12,6 +12,8 @@ export interface KeyPositionPickerProps {
   renderKey: RenderLayoutKey;
   value: number[];
   max: number;
+  // Shown next to the number of selected keys
+  note: string;
   onChange: (positions: number[]) => void;
 }
 
@@ -21,6 +23,7 @@ export const KeyPositionPicker = ({
   renderKey,
   value,
   max,
+  note,
   onChange,
 }: KeyPositionPickerProps) => {
   const positions = useMemo(
@@ -46,8 +49,11 @@ export const KeyPositionPicker = ({
           onPositionClicked={toggle}
         />
       </div>
-      <p className="text-center">
-        {value.length} of {max} keys
+      <p className="flex flex-wrap justify-center gap-x-6">
+        <span>
+          {value.length} of {max} keys
+        </span>
+        <span>{note}</span>
       </p>
     </div>
   );

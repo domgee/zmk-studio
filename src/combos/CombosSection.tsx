@@ -4,6 +4,7 @@ import type {
   PhysicalLayout,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { Limits } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { bindingLabel } from "../behaviors/bindingLabel";
 import { useDevice } from "../device/DeviceContext";
 import type { BehaviorMap } from "../device/useDeviceData";
 import { KeyPositionPicker } from "../keyboard/KeyPositionPicker";
@@ -23,11 +24,28 @@ export const CombosSection = () => {
     selectedPhysicalLayoutIndex,
     keymap,
     combos,
+    combosFailed,
+    refreshCombos,
     selectedLayerIndex,
   } = useDevice();
 
   const limits = settingsInfo?.limits;
   const layout = layouts?.[selectedPhysicalLayoutIndex];
+
+  if (combosFailed) {
+    return (
+      <div className="flex flex-col items-start gap-2 p-4 bg-base-300">
+        <p>The combos could not be read from the keyboard.</p>
+        <button
+          type="button"
+          className="rounded bg-base-100 hover:bg-base-200 px-3 py-1"
+          onClick={refreshCombos}
+        >
+          Read again
+        </button>
+      </div>
+    );
+  }
 
   // Wait for the behaviors too, since every output looks unknown without them
   if (
@@ -76,23 +94,40 @@ const Combos = ({
 }: CombosProps) => {
   const layers = useMemo(() => namedLayers(keymap), [keymap]);
   const layerInView = keymap.layers[layerIndex];
-  const { selected, refusals, select, startDraft, change, remove } =
-    useComboEditor(
-      combos,
-      layers.map(({ id }) => id)
-    );
-
-  const renderKey = useMemo(
-    () => renderLayerKey(layerInView, behaviors),
-    [layerInView, behaviors]
+  const {
+    selected,
+    refusals,
+    select,
+    startDraft,
+    change,
+    changeKeys,
+    remove,
+  } = useComboEditor(
+    combos,
+    layers.map(({ id }) => id)
   );
+
+  const renderKey = useMemo(() => {
+    const render = renderLayerKey(layerInView, behaviors);
+
+    return (index: number) => {
+      const binding = layerInView.bindings[index];
+      const name = `Key ${index + 1}`;
+      return {
+        ...render(index),
+        label: binding
+          ? `${name}, ${bindingLabel(binding, behaviors, layers)}`
+          : name,
+      };
+    };
+  }, [layerInView, behaviors, layers]);
 
   return (
     <div className="grid grid-cols-[14rem_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-base-300 min-w-0 min-h-0">
       <div className="p-2 bg-base-200 min-h-0">
         <ComboList
           combos={combos}
-          draft={selected?.isDraft ? selected : undefined}
+          draft={selected?.isDraft ? selected.combo : undefined}
           selectedSlot={selected?.slot}
           layers={layers}
           behaviors={behaviors}
@@ -109,13 +144,16 @@ const Combos = ({
               renderKey={renderKey}
               value={selected.combo.keyPositions}
               max={limits.comboMaxKeys}
-              onChange={(keyPositions) => change({ keyPositions })}
+              note={`Keys of layer ${layers[layerIndex].name}`}
+              onChange={changeKeys}
             />
           </div>
           <div className="p-2 bg-base-200 max-h-[50vh] overflow-auto">
             <ComboEditor
-              key={`${selected.slot}-${refusals}`}
-              {...selected}
+              key={`${selected.id}-${refusals}`}
+              slot={selected.slot}
+              combo={selected.combo}
+              isDraft={selected.isDraft}
               warnings={comboWarnings({ ...selected, combos, layers, behaviors })}
               layers={layers}
               behaviors={behaviors}

@@ -1,4 +1,11 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { RpcConnection } from "@zmkfirmware/zmk-studio-ts-client";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import {
@@ -13,13 +20,19 @@ import { ConnectionContext } from "../rpc/ConnectionContext";
 import { ConnectionClosedError, UserError } from "../rpc/errors";
 import { LockStateContext } from "../rpc/LockStateContext";
 import { call_rpc } from "../rpc/logging";
+import { UndoRedoContext } from "../undoRedo";
 import {
   CLEAR_ERROR_TEXT,
+  COMBO_GONE_TEXT,
+  lowestFreeSlot,
+  NO_FREE_SLOT_TEXT,
+  SLOT_TAKEN_TEXT,
   toComboSlots,
   toRequest,
   writeErrorText,
   type Combo,
   type ComboSlots,
+  type ComboUpdate,
 } from "./model";
 
 async function readCombos(
@@ -44,28 +57,61 @@ async function readCombos(
   return toComboSlots(read.slots, slotCount);
 }
 
+// A write that is queued or waits for its answer
+interface PendingWrite {
+  slot: number;
+  apply: (combo: Combo | undefined) => Combo | undefined;
+  // Set for a new combo, which needs a free slot
+  isNew: boolean;
+  refused: boolean;
+}
+
+const withSlot = (
+  combos: ComboSlots,
+  slot: number,
+  combo: Combo | undefined
+): ComboSlots => combos.map((c, i) => (i === slot ? combo : c));
+
+// Get the combos as they will be when every write succeeds
+const applyWrites = (combos: ComboSlots | undefined, writes: PendingWrite[]) =>
+  combos &&
+  writes.reduce(
+    (result, { slot, apply }) => withSlot(result, slot, apply(result[slot])),
+    combos
+  );
+
 // Hold the combos of the keyboard. They are undefined until they are read, and when the keyboard lacks the feature
 export function useCombos(settingsInfo: Info | null | undefined) {
   const connection = useContext(ConnectionContext);
   const lockState = useContext(LockStateContext);
-  const { report } = useNotices();
-  const [combos, setCombosState] = useState<ComboSlots | undefined>(undefined);
-  const latest = useRef(combos);
+  const doIt = useContext(UndoRedoContext)?.doIt;
+  const { notify, report } = useNotices();
+
+  // What the keyboard confirmed. Keep it in a ref too, so a queued write sees what the one before it left behind
+  const [confirmed, setConfirmedState] = useState<ComboSlots | undefined>();
+  const latestConfirmed = useRef(confirmed);
+  const [pendingWrites, setPendingWrites] = useState<PendingWrite[]>([]);
+  const latestWrites = useRef(pendingWrites);
+  const [combosFailed, setCombosFailed] = useState(false);
+  const newestRead = useRef(0);
+
+  const latestConnection = useRef(connection);
+  latestConnection.current = connection;
 
   const slotCount =
     settingsInfo?.features.find((f) => f.id === FeatureId.FEATURE_COMBOS)
       ?.slotCount ?? 0;
 
-  const setCombos = useCallback((value: ComboSlots | undefined) => {
-    latest.current = value;
-    setCombosState(value);
+  const setConfirmed = useCallback((value: ComboSlots | undefined) => {
+    latestConfirmed.current = value;
+    setConfirmedState(value);
   }, []);
 
-  // Get the combos with every finished edit, also before React has rendered it
-  const getCombos = useCallback(() => latest.current, []);
-
-  useEffect(() => {
-    setCombos(undefined);
+  // Read the combos and allow no edits meanwhile. Call it after a change that the keyboard may have carried over to them
+  const refreshCombos = useCallback(async () => {
+    const read = ++newestRead.current;
+    setConfirmed(undefined);
+    setCombosFailed(false);
 
     if (
       !connection.conn ||
@@ -75,37 +121,40 @@ export function useCombos(settingsInfo: Info | null | undefined) {
       return;
     }
 
-    let ignore = false;
-
-    readCombos(connection.conn, slotCount).then(
-      (read) => {
-        if (!ignore) {
-          setCombos(read);
-        }
-      },
-      (e) => {
-        if (!ignore) {
-          report(e);
-        }
+    try {
+      const combos = await readCombos(connection.conn, slotCount);
+      if (read === newestRead.current) {
+        setConfirmed(combos);
       }
-    );
+    } catch (e) {
+      if (read === newestRead.current) {
+        setCombosFailed(true);
+        report(e);
+      }
+    }
+  }, [connection, lockState, slotCount, setConfirmed, report]);
+
+  useEffect(() => {
+    refreshCombos();
 
     return () => {
-      ignore = true;
+      newestRead.current++;
     };
-  }, [connection, lockState, slotCount, setCombos, report]);
+  }, [refreshCombos]);
 
-  // Read the combos again after a change that the keyboard may have carried over to them
-  const refreshCombos = useCallback(async () => {
-    if (!connection.conn || slotCount === 0) {
-      return;
-    }
+  // Show a write in the combos until the returned function is called
+  const track = useCallback((write: PendingWrite) => {
+    const update = (writes: PendingWrite[]) => {
+      latestWrites.current = writes;
+      setPendingWrites(writes);
+    };
 
-    setCombos(await readCombos(connection.conn, slotCount));
-  }, [connection, slotCount, setCombos]);
+    update([...latestWrites.current, write]);
+    return () => update(latestWrites.current.filter((w) => w !== write));
+  }, []);
 
   // Put a combo in a slot, or free the slot without one
-  const setCombo = useCallback(
+  const sendCombo = useCallback(
     async (slot: number, combo: Combo | undefined) => {
       if (!connection.conn) {
         throw new ConnectionClosedError();
@@ -124,10 +173,149 @@ export function useCombos(settingsInfo: Info | null | undefined) {
         throw new UserError(CLEAR_ERROR_TEXT);
       }
 
-      setCombos(latest.current?.map((c, i) => (i === slot ? combo : c)));
+      const { current } = latestConfirmed;
+      setConfirmed(current && withSlot(current, slot, combo));
     },
-    [connection, setCombos]
+    [connection, setConfirmed]
   );
 
-  return { combos, getCombos, setCombo, refreshCombos };
+  const readSlot = useCallback((slot: number) => {
+    if (!latestConnection.current.conn) {
+      throw new ConnectionClosedError();
+    }
+
+    if (!latestConfirmed.current) {
+      throw new UserError("The combos are not read from the keyboard yet.");
+    }
+
+    return latestConfirmed.current[slot];
+  }, []);
+
+  const undoWrite = useCallback(
+    async (slot: number, old: Combo | undefined) => {
+      const untrack = track({
+        slot,
+        apply: () => old,
+        isNew: false,
+        refused: false,
+      });
+
+      try {
+        readSlot(slot);
+        await sendCombo(slot, old);
+      } finally {
+        untrack();
+      }
+    },
+    [readSlot, sendCombo, track]
+  );
+
+  // Queue a write. When it is not applied, get the combo as it was shown, with the edits made meanwhile
+  const queueWrite = useCallback(
+    async (
+      slot: number,
+      apply: PendingWrite["apply"],
+      isNew = false
+    ): Promise<{ done: boolean; shown?: Combo }> => {
+      // The new combo this write belongs to, when the keyboard has not confirmed that one yet
+      const creation = isNew
+        ? undefined
+        : latestWrites.current.filter((w) => w.isNew && w.slot === slot).pop();
+
+      const write: PendingWrite = { slot, apply, isNew, refused: false };
+      let untrack: (() => void) | undefined = track(write);
+      let shown: Combo | undefined;
+
+      const refuse = () => {
+        write.refused = true;
+        shown = applyWrites(latestConfirmed.current, latestWrites.current)?.[
+          slot
+        ];
+      };
+
+      const done = await doIt?.(async () => {
+        // A redo runs this again
+        untrack ??= track(write);
+
+        try {
+          if (creation?.refused) {
+            return null;
+          }
+
+          const old = readSlot(slot);
+          if (isNew && old) {
+            throw new UserError(SLOT_TAKEN_TEXT);
+          }
+
+          if (!isNew && !old) {
+            throw new UserError(COMBO_GONE_TEXT);
+          }
+
+          await sendCombo(slot, apply(old));
+          return () => undoWrite(slot, old);
+        } catch (e) {
+          refuse();
+          throw e;
+        } finally {
+          untrack();
+          untrack = undefined;
+        }
+      });
+
+      // Edits were blocked, so the write never started
+      if (untrack) {
+        refuse();
+        untrack();
+      }
+
+      return { done: !!done, shown };
+    },
+    [doIt, readSlot, sendCombo, track, undoWrite]
+  );
+
+  // Put a new combo in the lowest slot that no other write uses. The promise gives back a combo that was refused
+  const createCombo = useCallback(
+    (combo: Combo) => {
+      const slot = lowestFreeSlot(
+        applyWrites(latestConfirmed.current, latestWrites.current) ?? []
+      );
+      if (slot === undefined) {
+        notify(NO_FREE_SLOT_TEXT);
+        return undefined;
+      }
+
+      const refused = queueWrite(slot, () => combo, true).then(
+        ({ done, shown }) => (done ? undefined : shown)
+      );
+      return { slot, refused };
+    },
+    [notify, queueWrite]
+  );
+
+  // Change a combo from what it is when the write runs, and tell whether it was applied
+  const changeCombo = useCallback(
+    async (slot: number, update: ComboUpdate) =>
+      (await queueWrite(slot, (combo) => combo && update(combo))).done,
+    [queueWrite]
+  );
+
+  const deleteCombo = useCallback(
+    (slot: number) => queueWrite(slot, () => undefined),
+    [queueWrite]
+  );
+
+  const combos = useMemo(
+    () => applyWrites(confirmed, pendingWrites),
+    [confirmed, pendingWrites]
+  );
+
+  return {
+    // With the writes that are not answered yet
+    combos,
+    combosFailed,
+    refreshCombos,
+    createCombo,
+    changeCombo,
+    deleteCombo,
+  };
 }

@@ -353,6 +353,23 @@ describe("App", () => {
       await click(/^1\. Plain$/);
     };
 
+    it.each(["close", "quit-requested"])(
+      "takes a typed number over before the check on %s",
+      async (event) => {
+        await openCombos();
+        const field = screen.getByLabelText(/Press all keys within/);
+        await step(() => field.focus());
+        await step(() => fireEvent.change(field, { target: { value: "80" } }));
+        expect(keyboard.comboEdits()).toEqual([]);
+
+        await step(() => mocks.events[event]({ preventDefault: vi.fn() }));
+
+        expect(keyboard.combos.get(0)!.windowMs).toBe(80);
+        expect(dialogIsOpen()).toBe(true);
+        expect(mocks.destroy).not.toHaveBeenCalled();
+      }
+    );
+
     it("reads them again after a discard, and undoes nothing before it", async () => {
       await openCombos();
       await click("On");
@@ -360,11 +377,17 @@ describe("App", () => {
 
       // The keyboard goes back to its saved combos
       keyboard.combos.get(0)!.enabled = true;
+      keyboard.requests.length = 0;
       await step(() =>
         fireEvent.click(screen.getByLabelText("Discard").closest("button")!)
       );
 
       expect(commands()).toEqual(["discard"]);
+      expect(
+        keyboard.requests.filter((r) => r.settings?.readSlots)
+      ).toHaveLength(1);
+      await click(/^1\. Plain$/);
+      expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(true);
       expect(screen.queryByText("Off")).toBeNull();
       expect(
         screen.getByLabelText("Undo").closest("button")!.disabled

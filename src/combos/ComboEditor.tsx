@@ -2,15 +2,16 @@ import { useEffect, useState } from "react";
 import type { Limits } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
 import type { BehaviorMap } from "../device/useDeviceData";
-import type { NamedLayer } from "../keyboard/namedLayers";
+import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
 import {
   clamp,
   defaultIdleMs,
   hasLayer,
   layersToMask,
   removedLayerIds,
-  toggleLayer,
+  setLayer,
   type Combo,
+  type ComboUpdate,
 } from "./model";
 
 const FIELD_CLASS = "flex flex-col gap-1";
@@ -60,14 +61,15 @@ const MsField = ({ label, value, min, max, onChange }: MsFieldProps) => {
 };
 
 export interface ComboEditorProps {
-  slot: number;
+  // Not set for a draft
+  slot?: number;
   combo: Combo;
   isDraft: boolean;
   warnings: string[];
   layers: NamedLayer[];
   behaviors: BehaviorMap;
   limits: Limits;
-  onChange: (patch: Partial<Combo>) => void;
+  onChange: (update: ComboUpdate) => void;
   onDelete: () => void;
 }
 
@@ -87,19 +89,28 @@ export const ComboEditor = ({
   const removedIds = removedLayerIds(layerMask, layerIds);
   const layerChoices = [
     ...layers,
-    ...removedIds.map((id) => ({ id, name: "Removed layer" })),
+    ...removedIds.map((id) => ({ id, name: removedLayerName(id) })),
   ];
 
+  const title = isDraft || slot === undefined ? "New combo" : `Combo ${slot + 1}`;
+  const set = (fields: Partial<Combo>) =>
+    onChange((current) => ({ ...current, ...fields }));
+  const setLayers = (change: (mask: number) => number) =>
+    onChange((current) => ({
+      ...current,
+      layerMask: change(current.layerMask),
+    }));
+
   return (
-    <section aria-label={`Combo ${slot + 1}`} className="flex flex-col gap-3">
+    <section aria-label={title} className="flex flex-col gap-3">
       <div className="flex items-center gap-4">
-        <h2>{isDraft ? "New combo" : `Combo ${slot + 1}`}</h2>
+        <h2>{title}</h2>
         <label className="flex items-center gap-1">
           <input
             type="checkbox"
             role="switch"
             checked={enabled}
-            onChange={(e) => onChange({ enabled: e.target.checked })}
+            onChange={(e) => set({ enabled: e.target.checked })}
           />
           On
         </label>
@@ -129,9 +140,9 @@ export const ComboEditor = ({
           binding={combo.binding}
           behaviors={Object.values(behaviors)}
           layers={layers}
-          onBindingChanged={(binding) => onChange({ binding })}
+          onBindingChanged={(binding) => set({ binding })}
           onIncompleteBinding={
-            isDraft ? (binding) => onChange({ binding }) : undefined
+            isDraft ? (binding) => set({ binding }) : undefined
           }
         />
       </fieldset>
@@ -144,9 +155,10 @@ export const ComboEditor = ({
               <input
                 type="checkbox"
                 checked={hasLayer(layerMask, id)}
-                onChange={() =>
-                  onChange({ layerMask: toggleLayer(layerMask, id) })
-                }
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setLayers((mask) => setLayer(mask, id, on));
+                }}
               />
               {name}
             </label>
@@ -155,7 +167,7 @@ export const ComboEditor = ({
             type="button"
             className={BUTTON_CLASS}
             onClick={() =>
-              onChange({ layerMask: layersToMask([...layerIds, ...removedIds]) })
+              setLayers((mask) => (mask | layersToMask(layerIds)) >>> 0)
             }
           >
             All
@@ -163,7 +175,7 @@ export const ComboEditor = ({
           <button
             type="button"
             className={BUTTON_CLASS}
-            onClick={() => onChange({ layerMask: 0 })}
+            onClick={() => setLayers(() => 0)}
           >
             None
           </button>
@@ -178,14 +190,14 @@ export const ComboEditor = ({
             value={windowMs}
             min={limits.comboWindowMinMs}
             max={limits.comboWindowMaxMs}
-            onChange={(value) => onChange({ windowMs: value })}
+            onChange={(value) => set({ windowMs: value })}
           />
           <label className="flex items-center gap-1">
             <input
               type="checkbox"
               checked={idleMs > 0}
               onChange={(e) =>
-                onChange({ idleMs: e.target.checked ? defaultIdleMs(limits) : 0 })
+                set({ idleMs: e.target.checked ? defaultIdleMs(limits) : 0 })
               }
             />
             Only after a pause in typing
@@ -196,7 +208,7 @@ export const ComboEditor = ({
               value={idleMs}
               min={1}
               max={limits.comboIdleMaxMs}
-              onChange={(value) => onChange({ idleMs: value })}
+              onChange={(value) => set({ idleMs: value })}
             />
           )}
         </div>
@@ -214,7 +226,7 @@ export const ComboEditor = ({
                 type="radio"
                 name="combo-release"
                 checked={releaseOnLastKey === onLastKey}
-                onChange={() => onChange({ releaseOnLastKey: onLastKey })}
+                onChange={() => set({ releaseOnLastKey: onLastKey })}
               />
               {label}
             </label>

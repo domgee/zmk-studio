@@ -35,6 +35,9 @@ function setUp({ unsaved = true } = {}) {
     log.push("release");
   });
   const deps = {
+    commitInput: vi.fn(() => {
+      log.push("commit");
+    }),
     hold: vi.fn(() => {
       log.push("hold");
       return release;
@@ -62,6 +65,7 @@ describe.each(actions)("the guard on $kind $half", (action) => {
     await guard.request(action);
 
     expect(log).toEqual([
+      "commit",
       "hold",
       "idle",
       "ask",
@@ -81,6 +85,7 @@ describe.each(actions)("the guard on $kind $half", (action) => {
 
       await guard.choose(choice);
       expect(log).toEqual([
+        "commit",
         "hold",
         "idle",
         "ask",
@@ -116,7 +121,7 @@ describe.each(actions)("the guard on $kind $half", (action) => {
     await guard.request(action);
     await guard.choose("cancel");
 
-    expect(log).toEqual(["hold", "idle", "ask", "release"]);
+    expect(log).toEqual(["commit", "hold", "idle", "ask", "release"]);
     expect(guard.getState()).toEqual({ phase: "idle" });
   });
 
@@ -127,6 +132,7 @@ describe.each(actions)("the guard on $kind $half", (action) => {
     await guard.choose("leave");
 
     expect(log).toEqual([
+      "commit",
       "hold",
       "idle",
       "ask",

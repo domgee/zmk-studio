@@ -148,7 +148,7 @@ export const HidUsagePicker = ({
   );
 
   return (
-    <div className="flex gap-2 relative">
+    <div className="flex flex-wrap gap-2 relative">
       {label && <Label id="hid-usage-picker">{label}:</Label>}
       <ComboBox
         selectedKey={value ? mask_mods(value) : null}
@@ -173,7 +173,7 @@ export const HidUsagePicker = ({
       </ComboBox>
       <CheckboxGroup
         aria-label="Implicit Modifiers"
-        className="grid grid-flow-col gap-x-px auto-cols-[minmax(min-content,1fr)] content-stretch divide-x rounded-md"
+        className="flex flex-wrap gap-px"
         value={mods}
         onChange={modifiersChanged}
       >
@@ -181,7 +181,7 @@ export const HidUsagePicker = ({
           <Checkbox
             key={m}
             value={m.toLocaleString()}
-            className="text-nowrap cursor-pointer grid px-2 content-center justify-center rac-selected:bg-primary border-base-100 bg-base-300 hover:bg-base-100 first:rounded-s-md last:rounded-e-md rac-selected:text-primary-content"
+            className="text-nowrap cursor-pointer grid min-h-8 px-2 content-center justify-center rac-selected:bg-primary border-base-100 bg-base-300 hover:bg-base-100 first:rounded-s-md last:rounded-e-md rac-selected:text-primary-content"
           >
             {mod_labels[m]}
           </Checkbox>

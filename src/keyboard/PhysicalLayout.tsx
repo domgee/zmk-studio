@@ -10,6 +10,7 @@ import { Key } from "./Key";
 export type KeyPosition = PropsWithChildren<{
   id: string;
   header?: string;
+  label?: string;
   width: number;
   height: number;
   x: number;
@@ -139,6 +140,7 @@ export const PhysicalLayout = ({
           selected={
             idx === selectedPosition || selectedPositions?.includes(idx)
           }
+          pressed={selectedPositions?.includes(idx)}
           {...p}
         />
       </div>

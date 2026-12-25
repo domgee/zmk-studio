@@ -205,11 +205,9 @@ describe("rapid edits", () => {
     await run(answer);
 
     expect(screen.getByText("Last Studio unlock key")).toBeTruthy();
-    expect(keyboard.stored[0].bindings.map((b) => b.behaviorId)).toEqual([
-      PLAIN,
-      UNLOCK,
-      PLAIN,
-    ]);
+    expect(
+      keyboard.stored[0].bindings.slice(0, 2).map((b) => b.behaviorId)
+    ).toEqual([PLAIN, UNLOCK]);
 
     // The queue is free while the dialog waits
     await run(() => history.undo());

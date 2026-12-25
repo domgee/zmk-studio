@@ -69,7 +69,7 @@ export default function Keyboard() {
 
   const conn = useContext(ConnectionContext);
   const undoRedo = useContext(UndoRedoContext);
-  const { notify, report } = useNotices();
+  const { notify } = useNotices();
 
   useEffect(() => {
     setSelectedKeyPosition(undefined);
@@ -249,6 +249,9 @@ export default function Keyboard() {
       throw new UserError("The keyboard could not add a layer.");
     }
 
+    // The keyboard takes a reused layer id out of the combos that had it, so none of them can be edited until they are read
+    const combosRead = refreshCombos();
+
     const { index, layer } = added;
     editKeymap((draft) => {
       draft.layers.splice(index, 0, layer);
@@ -256,11 +259,9 @@ export default function Keyboard() {
     });
     setSelectedLayerIndex(index);
 
-    // The keyboard takes a reused layer id out of the combos that had it
-    await refreshCombos().catch(report);
-
+    await combosRead;
     return { index, layerId: layer.id };
-  }, [callKeymap, editKeymap, refreshCombos, report, setSelectedLayerIndex]);
+  }, [callKeymap, editKeymap, refreshCombos, setSelectedLayerIndex]);
 
   // Remove a layer and get the index it had
   const doRemoveLayer = useCallback(

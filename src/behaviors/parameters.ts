@@ -34,6 +34,15 @@ export function validateValue(
   return !!matchingValue || (value === 0 && (!values || values.length === 0));
 }
 
+// Get the set a first parameter belongs to. A layer that was removed still belongs to the set that takes layers
+export const findParameterSet = (
+  metadata: BehaviorBindingParametersSet[],
+  layerIds: number[],
+  param1: number
+) =>
+  metadata.find((s) => validateValue(layerIds, param1, s.param1)) ??
+  metadata.find((s) => s.param1.some((d) => d.layerId));
+
 export function validateBinding(
   metadata: BehaviorBindingParametersSet[],
   layerIds: number[],
@@ -47,7 +56,7 @@ export function validateBinding(
     return true;
   }
 
-  let matchingSet = metadata.find((s) =>
+  const matchingSet = metadata.find((s) =>
     validateValue(layerIds, param1, s.param1)
   );
 

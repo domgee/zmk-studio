@@ -1,6 +1,6 @@
 import { BehaviorBindingParametersSet } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 import { ParameterValuePicker } from "./ParameterValuePicker";
-import { validateValue } from "./parameters";
+import { findParameterSet } from "./parameters";
 
 export interface BehaviorParametersPickerProps {
   param1?: number;
@@ -30,12 +30,10 @@ export const BehaviorParametersPicker = ({
       </div>
     );
   } else {
-    const set = metadata.find((s) =>
-      validateValue(
-        layers.map((l) => l.id),
-        param1,
-        s.param1
-      )
+    const set = findParameterSet(
+      metadata,
+      layers.map((l) => l.id),
+      param1
     );
     return (
       <>

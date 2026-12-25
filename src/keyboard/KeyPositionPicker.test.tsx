@@ -13,9 +13,10 @@ function renderPicker(value: number[], max = 3) {
   render(
     <KeyPositionPicker
       layoutKeys={layoutKeys}
-      renderKey={(i) => ({ id: String(i), children: `key ${i}` })}
+      renderKey={(i) => ({ id: String(i), children: `key ${i}`, label: `Key ${i}, legend` })}
       value={value}
       max={max}
+      note="Keys of layer Base"
       onChange={onChange}
     />
   );
@@ -49,6 +50,22 @@ describe("KeyPositionPicker", () => {
 
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByText("3 of 3 keys")).toBeTruthy();
+  });
+
+  it("tells which layer the keys belong to", () => {
+    renderPicker([]);
+
+    expect(screen.getByText("Keys of layer Base")).toBeTruthy();
+  });
+
+  it("marks the selected keys for a screen reader", () => {
+    renderPicker([0, 2]);
+
+    const pressed = screen
+      .getAllByRole("button", { pressed: true })
+      .map((key) => key.getAttribute("aria-label"));
+    expect(pressed).toEqual(["Key 0, legend", "Key 2, legend"]);
+    expect(screen.getAllByRole("button", { pressed: false })).toHaveLength(3);
   });
 
   it("highlights the selected keys", () => {

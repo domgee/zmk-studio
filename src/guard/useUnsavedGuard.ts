@@ -4,12 +4,21 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createUnsavedGuard, type GuardDeps } from "./unsavedGuard";
 
 // Run every way out of a connection through one guard, the close button and the Quit item of the app included
-export function useUnsavedGuard(deps: GuardDeps, connected: boolean) {
+export function useUnsavedGuard(
+  deps: Omit<GuardDeps, "commitInput">,
+  connected: boolean
+) {
   const latest = useRef(deps);
   latest.current = deps;
 
   const [guard] = useState(() =>
     createUnsavedGuard({
+      commitInput: () => {
+        // Number fields commit when they lose the focus
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      },
       hold: () => latest.current.hold(),
       idle: () => latest.current.idle(),
       hasUnsavedChanges: () => latest.current.hasUnsavedChanges(),

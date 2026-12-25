@@ -67,10 +67,12 @@
     "windows": [
       {
         "fullscreen": false,
-        "height": 600,
+        "height": 860,
+        "minHeight": 600,
+        "minWidth": 800,
         "resizable": true,
         "title": "ZMK Studio",
-        "width": 800
+        "width": 1280
       }
     ]
   }

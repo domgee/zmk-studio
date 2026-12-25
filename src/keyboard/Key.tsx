@@ -7,6 +7,10 @@ interface KeyProps {
   height: number;
   oneU: number;
   header?: string;
+  // Replaces the text on the key for a screen reader
+  label?: string;
+  // Set only for a key that can be switched on and off
+  pressed?: boolean;
   onClick?: () => void;
 }
 
@@ -40,6 +44,8 @@ export const Key = ({
   height,
   oneU,
   header,
+  label,
+  pressed,
   onClick,
   children,
 }: PropsWithChildren<KeyProps>) => {
@@ -54,6 +60,8 @@ export const Key = ({
         width: `${pixelWidth}px`,
         height: `${pixelHeight}px`,
       }}
+      aria-label={label}
+      aria-pressed={pressed}
       onClick={onClick}
     >
       <div className={`absolute text-xs ${selected ? "text-primary-content" : "z1text-base-content"} opacity-80 top-1 text-nowrap left-1/2 font-light -translate-x-1/2 text-center`}>{shortenHeader(header)}</div>

@@ -11,8 +11,8 @@ import {
   lowestFreeSlot,
   newCombo,
   removedLayerIds,
+  setLayer,
   toComboSlots,
-  toggleLayer,
   toRequest,
   type Combo,
 } from "./model";
@@ -100,8 +100,9 @@ describe("the layer mask", () => {
   it("has one unsigned bit per layer id", () => {
     expect(layerBit(31)).toBe(0x80000000);
     expect(layersToMask([0, 31])).toBe(0x80000001);
-    expect(toggleLayer(0x80000001, 0)).toBe(0x80000000);
-    expect(toggleLayer(0, 31)).toBe(0x80000000);
+    expect(setLayer(0x80000001, 0, false)).toBe(0x80000000);
+    expect(setLayer(0, 31, true)).toBe(0x80000000);
+    expect(setLayer(0x80000000, 31, true)).toBe(0x80000000);
     expect(hasLayer(0x80000000, 31)).toBe(true);
     expect(hasLayer(0x80000000, 30)).toBe(false);
   });

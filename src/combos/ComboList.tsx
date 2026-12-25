@@ -2,7 +2,7 @@ import { Plus } from "lucide-react";
 import type { KeyPhysicalAttrs } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import { bindingLabel } from "../behaviors/bindingLabel";
 import type { BehaviorMap } from "../device/useDeviceData";
-import type { NamedLayer } from "../keyboard/namedLayers";
+import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
 import { KeysPicture } from "./KeysPicture";
 import {
   hasLayer,
@@ -21,13 +21,13 @@ function layersLabel(mask: number, layers: NamedLayer[]): string {
     layers.map(({ id }) => id)
   );
 
-  return [...names, ...removed.map(() => "Removed layer")].join(", ");
+  return [...names, ...removed.map(removedLayerName)].join(", ");
 }
 
 export interface ComboListProps {
   combos: ComboSlots;
   // The new combo that is being filled in and is not on the keyboard yet
-  draft?: { slot: number; combo: Combo };
+  draft?: Combo;
   selectedSlot: number | undefined;
   layers: NamedLayer[];
   behaviors: BehaviorMap;
@@ -46,9 +46,11 @@ export const ComboList = ({
   onSelected,
   onAdd,
 }: ComboListProps) => {
+  const freeSlot = lowestFreeSlot(combos);
+  // Show the draft where it would go now
   const rows = combos.flatMap((stored, slot) => {
-    const isDraft = draft?.slot === slot;
-    const combo = isDraft ? draft.combo : stored;
+    const isDraft = !!draft && slot === freeSlot;
+    const combo = isDraft ? draft : stored;
     return combo ? [{ slot, combo, isDraft }] : [];
   });
   const used = combos.filter(Boolean).length;
@@ -61,7 +63,7 @@ export const ComboList = ({
       <button
         type="button"
         className="flex items-center justify-center gap-1 rounded bg-base-100 hover:bg-base-300 disabled:opacity-50 px-3 py-1"
-        disabled={lowestFreeSlot(combos) === undefined}
+        disabled={freeSlot === undefined || !!draft}
         onClick={onAdd}
       >
         <Plus className="size-4" />
@@ -75,9 +77,9 @@ export const ComboList = ({
           <li key={slot}>
             <button
               type="button"
-              aria-current={slot === selectedSlot}
+              aria-current={isDraft || slot === selectedSlot}
               className="w-full flex flex-col gap-1 p-2 text-left rounded hover:bg-base-300 aria-[current=true]:bg-primary aria-[current=true]:text-primary-content"
-              onClick={() => onSelected(slot)}
+              onClick={() => !isDraft && onSelected(slot)}
             >
               <span className="flex justify-between gap-2">
                 <span>
@@ -87,6 +89,11 @@ export const ComboList = ({
                     : bindingLabel(combo.binding, behaviors, layers)}
                 </span>
                 {!combo.enabled && <span>Off</span>}
+              </span>
+              <span className="sr-only">
+                {combo.keyPositions.length > 0
+                  ? `Keys ${combo.keyPositions.map((k) => k + 1).join(", ")}`
+                  : "No keys"}
               </span>
               <KeysPicture
                 layoutKeys={layoutKeys}

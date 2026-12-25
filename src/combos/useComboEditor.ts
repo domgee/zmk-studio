@@ -1,173 +1,135 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useDevice } from "../device/DeviceContext";
-import { UserError } from "../rpc/errors";
-import { UndoRedoContext } from "../undoRedo";
-import { lowestFreeSlot, type Combo, type ComboSlots } from "./model";
+import type { Combo, ComboSlots, ComboUpdate } from "./model";
 import { hasEnoughKeys, hasValidOutput } from "./validate";
 
-// What the editor shows instead of the keyboard's combo, because it is still being sent or cannot be sent yet
-interface LocalEdit {
-  slot: number;
-  combo: Combo;
-  // What the keyboard had in the slot when the edit was made
-  stored: Combo | undefined;
+interface Selection {
+  // Stays the same when a draft becomes a combo on the keyboard
+  id: number;
+  slot?: number;
+  // A new combo that cannot work yet, so it is only in the app
+  draft?: Combo;
+  // Too few keys to send, and the keys of the combo they were picked from
+  unsentKeys?: { keys: number[]; pickedFrom: number[] };
 }
 
-// Select one combo and edit it. A new combo stays a draft in the app until it can work
-export function useComboEditor(combos: ComboSlots, layerIds: number[]) {
-  const { behaviors, getCombos, setCombo } = useDevice();
-  const undoRedo = useContext(UndoRedoContext);
-  const [selectedSlot, setSelectedSlot] = useState<number | undefined>();
-  const [edit, setEditState] = useState<LocalEdit | undefined>();
-  const [refusals, setRefusals] = useState(0);
-  const latestEdit = useRef(edit);
-  const pendingWrites = useRef(0);
+const haveSameItems = <T extends object>(a: T, b: T) =>
+  Object.keys({ ...a, ...b }).every((k) => a[k as keyof T] === b[k as keyof T]);
 
-  const setEdit = useCallback((value: LocalEdit | undefined) => {
-    latestEdit.current = value;
-    setEditState(value);
+// Select one combo and edit it
+export function useComboEditor(combos: ComboSlots, layerIds: number[]) {
+  const { behaviors, createCombo, changeCombo, deleteCombo } = useDevice();
+  const [selection, setSelectionState] = useState<Selection | undefined>();
+  const latestSelection = useRef(selection);
+  const [refusals, setRefusals] = useState(0);
+  const lastId = useRef(0);
+
+  const setSelection = useCallback((value: Selection | undefined) => {
+    latestSelection.current = value;
+    setSelectionState(value);
   }, []);
 
-  // Drop the edit when undo or redo changed the combo under it
-  useEffect(() => {
-    const { current } = latestEdit;
-    if (
-      current &&
-      pendingWrites.current === 0 &&
-      combos[current.slot] !== current.stored
-    ) {
-      setEdit(undefined);
-    }
-  }, [combos, setEdit]);
+  const { slot, draft, unsentKeys } = selection ?? {};
+  const stored = slot === undefined ? undefined : combos[slot];
 
-  // Get what the keyboard has in a slot. Undo and redo can also run while the combos are being read again
-  const readSlot = (slot: number) => {
-    const current = getCombos();
-    if (!current) {
-      throw new UserError("The combos are not read from the keyboard yet.");
-    }
+  // Forget unsent keys when the keys of the combo changed under them, for example by an undo
+  const shownKeys =
+    unsentKeys?.pickedFrom === stored?.keyPositions
+      ? unsentKeys?.keys
+      : undefined;
+  const combo =
+    draft ??
+    (stored && shownKeys ? { ...stored, keyPositions: shownKeys } : stored);
 
-    return current[slot];
-  };
-
-  const stored =
-    selectedSlot === undefined ? undefined : combos[selectedSlot];
-  const combo = edit?.combo ?? stored;
-
-  const select = (slot: number) => {
-    if (slot !== selectedSlot) {
-      setEdit(undefined);
-      setSelectedSlot(slot);
+  const select = (newSlot: number) => {
+    if (newSlot !== slot) {
+      setSelection({ id: ++lastId.current, slot: newSlot });
     }
   };
 
-  const startDraft = (draft: Combo) => {
-    const slot = lowestFreeSlot(combos);
-    if (slot !== undefined) {
-      setSelectedSlot(slot);
-      setEdit({ slot, combo: draft, stored: undefined });
-    }
-  };
+  const startDraft = (newDraft: Combo) =>
+    setSelection({ id: ++lastId.current, draft: newDraft });
 
-  // Show what the keyboard has once every write is answered, but keep what was not sent
-  const settleEdit = () => {
-    const { current } = latestEdit;
-    if (!current || pendingWrites.current > 0) {
+  const changeDraft = async (id: number, next: Combo) => {
+    const isComplete =
+      hasEnoughKeys(next) && hasValidOutput(next, behaviors, layerIds);
+    const created = isComplete ? createCombo(next) : undefined;
+    if (!created) {
+      setSelection({ id, draft: next });
       return;
     }
 
-    const { slot, combo: shown } = current;
-    const answered = getCombos()?.[slot];
-    if (!answered) {
-      return;
-    }
+    setSelection({ id, slot: created.slot });
 
-    setEdit(
-      hasEnoughKeys(shown)
-        ? undefined
-        : {
-            slot,
-            combo: { ...answered, keyPositions: shown.keyPositions },
-            stored: answered,
-          }
-    );
-  };
-
-  const send = async (slot: number, patch: Partial<Combo>, whole: Combo) => {
-    pendingWrites.current++;
-
-    const done = await undoRedo?.doIt(async () => {
-      // Change only the edited fields, since a write queued before this one may have changed others
-      const old = readSlot(slot);
-      await setCombo(slot, { ...(old ?? whole), ...patch });
-      return () => setCombo(slot, old);
-    });
-
-    if (!done) {
+    // Go back to the draft when the keyboard refused it, unless the user left it
+    const refused = await created.refused;
+    const { current } = latestSelection;
+    if (refused && current?.id === id) {
+      const keyPositions = current.unsentKeys?.keys ?? refused.keyPositions;
+      setSelection({ id, draft: { ...refused, keyPositions } });
       setRefusals((count) => count + 1);
     }
-
-    pendingWrites.current--;
-    settleEdit();
   };
 
-  const change = (patch: Partial<Combo>) => {
-    if (selectedSlot === undefined || !combo) {
+  const change = async (update: ComboUpdate) => {
+    if (!selection || !combo) {
       return;
     }
 
-    const fields = Object.keys(patch) as (keyof Combo)[];
-    if (fields.every((f) => patch[f] === combo[f])) {
+    if (haveSameItems(update(combo), combo)) {
       return;
     }
 
-    const next = { ...combo, ...patch };
-    setEdit({ slot: selectedSlot, combo: next, stored });
+    if (draft) {
+      await changeDraft(selection.id, update(draft));
+    } else if (slot !== undefined && !(await changeCombo(slot, update))) {
+      setRefusals((count) => count + 1);
+    }
+  };
 
-    const checked = stored ? patch : next;
-    const isReady =
-      (!checked.keyPositions ||
-        hasEnoughKeys({ keyPositions: checked.keyPositions })) &&
-      (!checked.binding ||
-        hasValidOutput({ binding: checked.binding }, behaviors, layerIds));
+  const changeKeys = (keyPositions: number[]) => {
+    if (!selection || draft || !stored) {
+      change((c) => ({ ...c, keyPositions }));
+      return;
+    }
 
-    if (isReady) {
-      send(selectedSlot, patch, next);
+    if (!hasEnoughKeys({ keyPositions })) {
+      const pickedFrom = stored.keyPositions;
+      setSelection({
+        ...selection,
+        unsentKeys: { keys: keyPositions, pickedFrom },
+      });
+      return;
+    }
+
+    setSelection({ ...selection, unsentKeys: undefined });
+
+    // Send nothing when the user picked the old keys again
+    if (!haveSameItems(keyPositions, stored.keyPositions)) {
+      change((c) => ({ ...c, keyPositions }));
     }
   };
 
   const remove = () => {
-    if (selectedSlot === undefined) {
-      return;
+    setSelection(undefined);
+
+    if (slot !== undefined) {
+      deleteCombo(slot);
     }
-
-    const slot = selectedSlot;
-    setEdit(undefined);
-    setSelectedSlot(undefined);
-
-    undoRedo?.doIt(async () => {
-      const old = readSlot(slot);
-      // A draft is not on the keyboard
-      if (!old) {
-        return null;
-      }
-
-      await setCombo(slot, undefined);
-      return () => setCombo(slot, old);
-    });
   };
 
   return {
     // Undefined when the selected slot is empty, for example after the undo of a new combo
     selected:
-      selectedSlot !== undefined && combo
-        ? { slot: selectedSlot, combo, isDraft: !stored }
+      selection && combo
+        ? { id: selection.id, slot, combo, isDraft: !!draft }
         : undefined,
     // Changes when an edit was not applied, so the fields can start over from the combo
     refusals,
     select,
     startDraft,
     change,
+    changeKeys,
     remove,
   };
 }

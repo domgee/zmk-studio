@@ -1,4 +1,5 @@
 import { BehaviorParameterValueDescription } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
+import { removedLayerName } from "../keyboard/namedLayers";
 import { HidUsagePicker } from "./HidUsagePicker";
 
 export interface ParameterValuePickerProps {
@@ -65,6 +66,9 @@ export const ParameterValuePicker = ({
             className="h-8 rounded"
             onChange={(e) => onValueChanged(parseInt(e.target.value))}
           >
+            {value !== undefined && !layers.some(({ id }) => id === value) && (
+              <option value={value}>{removedLayerName(value)}</option>
+            )}
             {layers.map(({ name, id }) => (
               <option value={id}>{name}</option>
             ))}

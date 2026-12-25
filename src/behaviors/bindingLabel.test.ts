@@ -37,8 +37,8 @@ describe("bindingLabel", () => {
     expect(label(3, 3, 2)).toBe("Bluetooth Select 2");
   });
 
-  it("does not show a layer that is gone", () => {
-    expect(label(2, 7, 0x070004)).toBe("Layer-Tap");
+  it("names a removed layer by its id, and still shows the key", () => {
+    expect(label(2, 7, 0x070004)).toBe("Layer-Tap Removed layer 7 A");
   });
 
   it("tells when the firmware lacks the behavior", () => {

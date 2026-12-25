@@ -5,9 +5,9 @@ import {
   hid_usage_get_label,
   hid_usage_page_and_id_from_usage,
 } from "../hid-usages";
-import type { NamedLayer } from "../keyboard/namedLayers";
+import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
 import { all_mods, mod_labels } from "./HidUsagePicker";
-import { validateValue } from "./parameters";
+import { findParameterSet, validateValue } from "./parameters";
 
 function usageLabel(usage: number): string {
   const [page, id] = hid_usage_page_and_id_from_usage(usage);
@@ -26,7 +26,9 @@ function valueLabel(
   layers: NamedLayer[]
 ): string | undefined {
   const layerIds = layers.map(({ id }) => id);
-  const match = descriptions.find((d) => validateValue(layerIds, value, [d]));
+  const match =
+    descriptions.find((d) => validateValue(layerIds, value, [d])) ??
+    descriptions.find((d) => d.layerId);
 
   if (match?.constant !== undefined) {
     return match.name;
@@ -41,7 +43,9 @@ function valueLabel(
   }
 
   if (match?.layerId) {
-    return layers.find(({ id }) => id === value)?.name;
+    return (
+      layers.find(({ id }) => id === value)?.name ?? removedLayerName(value)
+    );
   }
 
   return undefined;
@@ -59,9 +63,7 @@ export function bindingLabel(
   }
 
   const layerIds = layers.map(({ id }) => id);
-  const set = behavior.metadata.find((s) =>
-    validateValue(layerIds, param1, s.param1)
-  );
+  const set = findParameterSet(behavior.metadata, layerIds, param1);
 
   return [
     behavior.displayName,

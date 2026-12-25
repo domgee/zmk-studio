@@ -14,6 +14,9 @@ export type Combo = ComboMessage & { binding: BehaviorBinding };
 // One entry per slot of the keyboard. A free slot is undefined
 export type ComboSlots = readonly (Combo | undefined)[];
 
+// Give a combo with some of its fields changed
+export type ComboUpdate = (combo: Combo) => Combo;
+
 export const COMBO_MIN_KEYS = 2;
 
 const NEW_COMBO_WINDOW_MS = 50;
@@ -53,8 +56,8 @@ export const layerBit = (layerId: number) => (1 << layerId) >>> 0;
 export const hasLayer = (mask: number, layerId: number) =>
   (mask & layerBit(layerId)) !== 0;
 
-export const toggleLayer = (mask: number, layerId: number) =>
-  (mask ^ layerBit(layerId)) >>> 0;
+export const setLayer = (mask: number, layerId: number, on: boolean) =>
+  (on ? mask | layerBit(layerId) : mask & ~layerBit(layerId)) >>> 0;
 
 export const layersToMask = (layerIds: number[]) =>
   layerIds.reduce((mask, id) => (mask | layerBit(id)) >>> 0, 0);
@@ -113,6 +116,13 @@ export function writeErrorText(status: WriteSlotResponse | undefined): string {
       return "The keyboard could not change the combo. Try again.";
   }
 }
+
+export const SLOT_TAKEN_TEXT =
+  "The place of the new combo was taken meanwhile. Change it once more to add it.";
+
+export const NO_FREE_SLOT_TEXT = "The keyboard has no room for another combo.";
+
+export const COMBO_GONE_TEXT = "The combo is not on the keyboard anymore.";
 
 export const CLEAR_ERROR_TEXT =
   "The keyboard could not delete the combo. Try again.";

@@ -28,7 +28,8 @@ const haveSameKeys = (a: Combo, b: Combo) =>
   a.keyPositions.every((k) => b.keyPositions.includes(k));
 
 export interface ComboCheck {
-  slot: number;
+  // Not set for a draft
+  slot?: number;
   combo: Combo;
   // The keyboard does not have the combo yet
   isDraft: boolean;

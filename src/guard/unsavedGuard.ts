@@ -26,6 +26,8 @@ export type GuardState =
   | { phase: "leaving"; action: GuardAction };
 
 export interface GuardDeps {
+  // Take over what the user typed in a field but did not confirm
+  commitInput: () => void;
   // Refuse new edits until the returned function is called
   hold: () => () => void;
   // Wait until every running edit has been answered
@@ -93,6 +95,8 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
         return;
       }
 
+      // Do this before edits are refused
+      deps.commitInput();
       setState({ phase: "checking", action });
 
       let unsaved = false;

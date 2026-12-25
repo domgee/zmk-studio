@@ -11,6 +11,7 @@ import type { KeyPosition } from "./PhysicalLayout";
 export type RenderLayoutKey = (index: number) => {
   id: string;
   header?: string;
+  label?: string;
   children?: ReactNode;
 };
 

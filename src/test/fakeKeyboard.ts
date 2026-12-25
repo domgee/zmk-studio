@@ -13,10 +13,12 @@ import type {
   SaveChangesErrorCode,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import {
+  ClearSlotResponse,
   FeatureId,
   Info,
+  ReadSlotsStatus,
   type Combo,
-  type WriteSlotResponse,
+  WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 export const PLAIN = 1;
@@ -26,12 +28,18 @@ export const KEY_PRESS = 3;
 type FakeRequest = Omit<Request, "requestId">;
 
 const LAYER_SLOTS = 8;
-const KEY_COUNT = 3;
+const KEY_COUNT = 5;
+const COMBO_MAX_KEYS = 3;
 
 const describeBehavior = (
   id: number,
   displayName: string
 ): GetBehaviorDetailsResponse => ({ id, displayName, metadata: [] });
+
+const isSameBinding = (a: BehaviorBinding, b: BehaviorBinding | undefined) =>
+  a.behaviorId === b?.behaviorId &&
+  a.param1 === b.param1 &&
+  a.param2 === b.param2;
 
 const plainKeys = (): BehaviorBinding[] =>
   Array.from({ length: KEY_COUNT }, () => ({
@@ -45,7 +53,7 @@ export const infoWithCombos = (slotCount: number) =>
   Info.fromPartial({
     features: [{ id: FeatureId.FEATURE_COMBOS, slotCount }],
     limits: {
-      comboMaxKeys: KEY_COUNT,
+      comboMaxKeys: COMBO_MAX_KEYS,
       comboWindowMinMs: 5,
       comboWindowMaxMs: 400,
       comboIdleMaxMs: 900,
@@ -91,8 +99,12 @@ export class FakeKeyboard {
   private gates: [(req: FakeRequest) => boolean, Promise<void>][] = [];
   saveError: SaveChangesErrorCode | undefined;
   combos = new Map<number, Combo>();
-  // Set to refuse the next write of a combo
+  // Outputs this firmware lacks, remembered per slot since the combos were loaded
+  private missingOutputs = new Map<number, BehaviorBinding>();
+  // Set to refuse the next write, clear or read of combos
   writeStatus: WriteSlotResponse | undefined;
+  clearStatus: ClearSlotResponse | undefined;
+  readStatus: ReadSlotsStatus | undefined;
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
   nextLayerId: number | undefined;
@@ -108,6 +120,10 @@ export class FakeKeyboard {
       availableLayers: LAYER_SLOTS - this.order.length,
       maxLayerNameLength: 20,
     };
+  }
+
+  private isMissing({ behaviorId }: BehaviorBinding) {
+    return !this.behaviors.some((b) => b.id === behaviorId);
   }
 
   private layer(id: number): Layer {
@@ -197,15 +213,33 @@ export class FakeKeyboard {
           slot,
           combo: structuredClone(combo),
         }));
-        return answer({ settings: { readSlots: { status: 0, slots } } });
+        const status = this.readStatus ?? 0;
+        this.readStatus = undefined;
+
+        if (status !== 0) {
+          return answer({ settings: { readSlots: { status, slots: [] } } });
+        }
+
+        for (const { slot, combo } of slots) {
+          if (this.isMissing(combo.binding!) && !this.missingOutputs.has(slot)) {
+            this.missingOutputs.set(slot, combo.binding!);
+          }
+        }
+
+        return answer({ settings: { readSlots: { status, slots } } });
       }
 
       if (settings.writeSlot) {
-        const status = this.writeStatus ?? 0;
+        const { slot, combo } = settings.writeSlot;
+        const isRefused =
+          this.isMissing(combo!.binding!) &&
+          !isSameBinding(combo!.binding!, this.missingOutputs.get(slot));
+        const status =
+          this.writeStatus ??
+          (isRefused ? WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR : 0);
         this.writeStatus = undefined;
 
         if (status === 0) {
-          const { slot, combo } = settings.writeSlot;
           this.combos.set(slot, structuredClone(combo!));
           this.setUnsaved(true);
         }
@@ -214,9 +248,15 @@ export class FakeKeyboard {
       }
 
       if (settings.clearSlot) {
-        this.combos.delete(settings.clearSlot.slot);
-        this.setUnsaved(true);
-        return answer({ settings: { clearSlot: 0 } });
+        const status = this.clearStatus ?? 0;
+        this.clearStatus = undefined;
+
+        if (status === 0) {
+          this.combos.delete(settings.clearSlot.slot);
+          this.setUnsaved(true);
+        }
+
+        return answer({ settings: { clearSlot: status } });
       }
 
       return answer({
