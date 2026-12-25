@@ -1,237 +1,122 @@
-import React, {
-  SetStateAction,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { Request } from "@zmkfirmware/zmk-studio-ts-client";
+import type { Request } from "@zmkfirmware/zmk-studio-ts-client";
 import { call_rpc } from "../rpc/logging";
 import {
-  PhysicalLayout,
-  Keymap,
   SetLayerBindingResponse,
   SetLayerPropsResponse,
   BehaviorBinding,
+  Keymap,
   Layer,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
-import type { GetBehaviorDetailsResponse } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 
 import { LayerPicker } from "./LayerPicker";
 import { PhysicalLayoutPicker } from "./PhysicalLayoutPicker";
 import { Keymap as KeymapComp } from "./Keymap";
-import { useConnectedDeviceData } from "../rpc/useConnectedDeviceData";
 import { ConnectionContext } from "../rpc/ConnectionContext";
+import {
+  ConnectionClosedError,
+  LAYER_REFUSED_TEXT,
+  UserError,
+} from "../rpc/errors";
 import { UndoRedoContext } from "../undoRedo";
 import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
+import { useDevice } from "../device/DeviceContext";
 import { produce } from "immer";
-import { LockStateContext } from "../rpc/LockStateContext";
-import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import { deserializeLayoutZoom, LayoutZoom } from "./PhysicalLayout";
 import { useLocalStorageState } from "../misc/useLocalStorageState";
 
-type BehaviorMap = Record<number, GetBehaviorDetailsResponse>;
+function findLayer(keymap: Keymap | undefined, layerId: number): Layer {
+  const layer = keymap?.layers.find((l) => l.id === layerId);
+  if (!layer) {
+    throw new UserError("The layer is not in the keymap anymore.");
+  }
 
-function useBehaviors(): BehaviorMap {
-  let connection = useContext(ConnectionContext);
-  let lockState = useContext(LockStateContext);
-
-  const [behaviors, setBehaviors] = useState<BehaviorMap>({});
-
-  useEffect(() => {
-    if (
-      !connection.conn ||
-      lockState != LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED
-    ) {
-      setBehaviors({});
-      return;
-    }
-
-    async function startRequest() {
-      setBehaviors({});
-
-      if (!connection.conn) {
-        return;
-      }
-
-      let get_behaviors: Request = {
-        behaviors: { listAllBehaviors: true },
-        requestId: 0,
-      };
-
-      let behavior_list = await call_rpc(connection.conn, get_behaviors);
-      if (!ignore) {
-        let behavior_map: BehaviorMap = {};
-        for (let behaviorId of behavior_list.behaviors?.listAllBehaviors
-          ?.behaviors || []) {
-          if (ignore) {
-            break;
-          }
-          let details_req = {
-            behaviors: { getBehaviorDetails: { behaviorId } },
-            requestId: 0,
-          };
-          let behavior_details = await call_rpc(connection.conn, details_req);
-          let dets: GetBehaviorDetailsResponse | undefined =
-            behavior_details?.behaviors?.getBehaviorDetails;
-
-          if (dets) {
-            behavior_map[dets.id] = dets;
-          }
-        }
-
-        if (!ignore) {
-          setBehaviors(behavior_map);
-        }
-      }
-    }
-
-    let ignore = false;
-    startRequest();
-
-    return () => {
-      ignore = true;
-    };
-  }, [connection, lockState]);
-
-  return behaviors;
-}
-
-function useLayouts(): [
-  PhysicalLayout[] | undefined,
-  React.Dispatch<SetStateAction<PhysicalLayout[] | undefined>>,
-  number,
-  React.Dispatch<SetStateAction<number>>
-] {
-  let connection = useContext(ConnectionContext);
-  let lockState = useContext(LockStateContext);
-
-  const [layouts, setLayouts] = useState<PhysicalLayout[] | undefined>(
-    undefined
-  );
-  const [selectedPhysicalLayoutIndex, setSelectedPhysicalLayoutIndex] =
-    useState<number>(0);
-
-  useEffect(() => {
-    if (
-      !connection.conn ||
-      lockState != LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED
-    ) {
-      setLayouts(undefined);
-      return;
-    }
-
-    async function startRequest() {
-      setLayouts(undefined);
-
-      if (!connection.conn) {
-        return;
-      }
-
-      let response = await call_rpc(connection.conn, {
-        keymap: { getPhysicalLayouts: true },
-      });
-
-      if (!ignore) {
-        setLayouts(response?.keymap?.getPhysicalLayouts?.layouts);
-        setSelectedPhysicalLayoutIndex(
-          response?.keymap?.getPhysicalLayouts?.activeLayoutIndex || 0
-        );
-      }
-    }
-
-    let ignore = false;
-    startRequest();
-
-    return () => {
-      ignore = true;
-    };
-  }, [connection, lockState]);
-
-  return [
-    layouts,
-    setLayouts,
-    selectedPhysicalLayoutIndex,
-    setSelectedPhysicalLayoutIndex,
-  ];
+  return layer;
 }
 
 export default function Keyboard() {
-  const [
+  const {
+    behaviors,
     layouts,
-    _setLayouts,
     selectedPhysicalLayoutIndex,
     setSelectedPhysicalLayoutIndex,
-  ] = useLayouts();
-  const [keymap, setKeymap] = useConnectedDeviceData<Keymap>(
-    { keymap: { getKeymap: true } },
-    (keymap) => {
-      console.log("Got the keymap!");
-      return keymap?.keymap?.getKeymap;
-    },
-    true
-  );
+    keymap,
+    getKeymap,
+    setKeymap,
+    selectedLayerIndex,
+    setSelectedLayerIndex,
+  } = useDevice();
 
   const [keymapScale, setKeymapScale] = useLocalStorageState<LayoutZoom>("keymapScale", "auto", {
     deserialize: deserializeLayoutZoom,
   });
 
-  const [selectedLayerIndex, setSelectedLayerIndex] = useState<number>(0);
   const [selectedKeyPosition, setSelectedKeyPosition] = useState<
     number | undefined
   >(undefined);
-  const behaviors = useBehaviors();
+  const [pickerVersion, setPickerVersion] = useState(0);
 
   const conn = useContext(ConnectionContext);
   const undoRedo = useContext(UndoRedoContext);
 
   useEffect(() => {
-    setSelectedLayerIndex(0);
     setSelectedKeyPosition(undefined);
   }, [conn]);
 
-  useEffect(() => {
-    async function performSetRequest() {
-      if (!conn.conn || !layouts) {
+  const callKeymap = useCallback(
+    async (request: NonNullable<Request["keymap"]>) => {
+      if (!conn.conn) {
+        throw new ConnectionClosedError();
+      }
+
+      return (await call_rpc(conn.conn, { keymap: request })).keymap;
+    },
+    [conn]
+  );
+
+  const editKeymap = useCallback(
+    (recipe: (draft: Keymap) => void) => {
+      setKeymap((old) => old && produce(old, recipe));
+    },
+    [setKeymap]
+  );
+
+  const doSelectPhysicalLayout = useCallback(
+    (i: number) => {
+      async function select(index: number) {
+        const resp = await callKeymap({ setActivePhysicalLayout: index });
+
+        const newKeymap = resp?.setActivePhysicalLayout?.ok;
+        if (!newKeymap) {
+          throw new UserError("The keyboard refused the layout.");
+        }
+
+        setKeymap(newKeymap);
+        setSelectedPhysicalLayoutIndex(index);
+      }
+
+      const oldLayout = selectedPhysicalLayoutIndex;
+      if (i === oldLayout) {
         return;
       }
 
-      let resp = await call_rpc(conn.conn, {
-        keymap: { setActivePhysicalLayout: selectedPhysicalLayoutIndex },
-      });
-
-      let new_keymap = resp?.keymap?.setActivePhysicalLayout?.ok;
-      if (new_keymap) {
-        setKeymap(new_keymap);
-      } else {
-        console.error(
-          "Failed to set the active physical layout err:",
-          resp?.keymap?.setActivePhysicalLayout?.err
-        );
-      }
-    }
-
-    performSetRequest();
-  }, [selectedPhysicalLayoutIndex]);
-
-  let doSelectPhysicalLayout = useCallback(
-    (i: number) => {
-      let oldLayout = selectedPhysicalLayoutIndex;
       undoRedo?.(async () => {
-        setSelectedPhysicalLayoutIndex(i);
-
-        return async () => {
-          setSelectedPhysicalLayoutIndex(oldLayout);
-        };
+        await select(i);
+        return () => select(oldLayout);
       });
     },
-    [undoRedo, selectedPhysicalLayoutIndex]
+    [
+      callKeymap,
+      setKeymap,
+      undoRedo,
+      selectedPhysicalLayoutIndex,
+      setSelectedPhysicalLayoutIndex,
+    ]
   );
 
-  let doUpdateBinding = useCallback(
-    (binding: BehaviorBinding) => {
+  const doUpdateBinding = useCallback(
+    async (binding: BehaviorBinding) => {
       if (!keymap || selectedKeyPosition === undefined) {
         console.error(
           "Can't update binding without a selected key position and loaded keymap"
@@ -239,57 +124,50 @@ export default function Keyboard() {
         return;
       }
 
-      const layer = selectedLayerIndex;
-      const layerId = keymap.layers[layer].id;
+      const layerId = keymap.layers[selectedLayerIndex].id;
       const keyPosition = selectedKeyPosition;
-      const oldBinding = keymap.layers[layer].bindings[keyPosition];
-      undoRedo?.(async () => {
-        if (!conn.conn) {
-          throw new Error("Not connected");
-        }
 
-        let resp = await call_rpc(conn.conn, {
-          keymap: { setLayerBinding: { layerId, keyPosition, binding } },
+      async function setBinding(newBinding: BehaviorBinding) {
+        const resp = await callKeymap({
+          setLayerBinding: { layerId, keyPosition, binding: newBinding },
         });
 
         if (
-          resp.keymap?.setLayerBinding ===
+          resp?.setLayerBinding !==
           SetLayerBindingResponse.SET_LAYER_BINDING_RESP_OK
         ) {
-          setKeymap(
-            produce((draft: any) => {
-              draft.layers[layer].bindings[keyPosition] = binding;
-            })
-          );
-        } else {
-          console.error("Failed to set binding", resp.keymap?.setLayerBinding);
+          throw new UserError("The keyboard refused this key's new behavior.");
         }
 
-        return async () => {
-          if (!conn.conn) {
-            return;
-          }
+        editKeymap((draft) => {
+          findLayer(draft, layerId).bindings[keyPosition] = newBinding;
+        });
+      }
 
-          let resp = await call_rpc(conn.conn, {
-            keymap: {
-              setLayerBinding: { layerId, keyPosition, binding: oldBinding },
-            },
-          });
-          if (
-            resp.keymap?.setLayerBinding ===
-            SetLayerBindingResponse.SET_LAYER_BINDING_RESP_OK
-          ) {
-            setKeymap(
-              produce((draft: any) => {
-                draft.layers[layer].bindings[keyPosition] = oldBinding;
-              })
-            );
-          } else {
-          }
-        };
+      const done = await undoRedo?.(async () => {
+        // Read the old value here, since an edit queued before this one may have changed it
+        const oldBinding = findLayer(getKeymap(), layerId).bindings[
+          keyPosition
+        ];
+
+        await setBinding(binding);
+        return () => setBinding(oldBinding);
       });
+
+      // Show the value the keyboard kept
+      if (!done) {
+        setPickerVersion((v) => v + 1);
+      }
     },
-    [conn, keymap, undoRedo, selectedLayerIndex, selectedKeyPosition]
+    [
+      callKeymap,
+      editKeymap,
+      getKeymap,
+      keymap,
+      undoRedo,
+      selectedLayerIndex,
+      selectedKeyPosition,
+    ]
   );
 
   let selectedBinding = useMemo(() => {
@@ -302,192 +180,130 @@ export default function Keyboard() {
 
   const moveLayer = useCallback(
     (start: number, end: number) => {
-      const doMove = async (startIndex: number, destIndex: number) => {
-        if (!conn.conn) {
-          return;
+      async function doMove(startIndex: number, destIndex: number) {
+        const resp = await callKeymap({ moveLayer: { startIndex, destIndex } });
+
+        const newKeymap = resp?.moveLayer?.ok;
+        if (!newKeymap) {
+          throw new UserError("The keyboard could not move the layer.");
         }
 
-        let resp = await call_rpc(conn.conn, {
-          keymap: { moveLayer: { startIndex, destIndex } },
-        });
-
-        if (resp.keymap?.moveLayer?.ok) {
-          setKeymap(resp.keymap?.moveLayer?.ok);
-          setSelectedLayerIndex(destIndex);
-        } else {
-          console.error("Error moving", resp);
-        }
-      };
+        setKeymap(newKeymap);
+        setSelectedLayerIndex(destIndex);
+      }
 
       undoRedo?.(async () => {
         await doMove(start, end);
         return () => doMove(end, start);
       });
     },
-    [undoRedo]
+    [callKeymap, setKeymap, setSelectedLayerIndex, undoRedo]
+  );
+
+  const doAddLayer = useCallback(async () => {
+    const resp = await callKeymap({ addLayer: {} });
+
+    const added = resp?.addLayer?.ok;
+    if (!added?.layer) {
+      throw new UserError("The keyboard could not add a layer.");
+    }
+
+    const { index, layer } = added;
+    editKeymap((draft) => {
+      draft.layers.splice(index, 0, layer);
+      draft.availableLayers--;
+    });
+    setSelectedLayerIndex(index);
+
+    return { index, layerId: layer.id };
+  }, [callKeymap, editKeymap, setSelectedLayerIndex]);
+
+  // Remove a layer and get the index it had
+  const doRemoveLayer = useCallback(
+    async (layerId: number) => {
+      const layers = getKeymap()?.layers ?? [];
+      const layerIndex = layers.indexOf(findLayer(getKeymap(), layerId));
+      const resp = await callKeymap({ removeLayer: { layerIndex } });
+
+      if (!resp?.removeLayer?.ok) {
+        throw new UserError(LAYER_REFUSED_TEXT);
+      }
+
+      editKeymap((draft) => {
+        draft.layers.splice(layerIndex, 1);
+        draft.availableLayers++;
+      });
+
+      return layerIndex;
+    },
+    [callKeymap, editKeymap, getKeymap]
+  );
+
+  const doRestoreLayer = useCallback(
+    async (layerId: number, atIndex: number) => {
+      const resp = await callKeymap({ restoreLayer: { layerId, atIndex } });
+
+      const layer = resp?.restoreLayer?.ok;
+      if (!layer) {
+        throw new UserError("The keyboard could not restore the layer.");
+      }
+
+      editKeymap((draft) => {
+        draft.layers.splice(atIndex, 0, layer);
+        draft.availableLayers--;
+      });
+      setSelectedLayerIndex(atIndex);
+    },
+    [callKeymap, editKeymap, setSelectedLayerIndex]
   );
 
   const addLayer = useCallback(() => {
-    async function doAdd(): Promise<number> {
-      if (!conn.conn || !keymap) {
-        throw new Error("Not connected");
-      }
-
-      const resp = await call_rpc(conn.conn, { keymap: { addLayer: {} } });
-
-      if (resp.keymap?.addLayer?.ok) {
-        const newSelection = keymap.layers.length;
-        setKeymap(
-          produce((draft: any) => {
-            draft.layers.push(resp.keymap!.addLayer!.ok!.layer);
-            draft.availableLayers--;
-          })
-        );
-
-        setSelectedLayerIndex(newSelection);
-
-        return resp.keymap.addLayer.ok.index;
-      } else {
-        console.error("Add error", resp.keymap?.addLayer?.err);
-        throw new Error("Failed to add layer:" + resp.keymap?.addLayer?.err);
-      }
-    }
-
-    async function doRemove(layerIndex: number) {
-      if (!conn.conn) {
-        throw new Error("Not connected");
-      }
-
-      const resp = await call_rpc(conn.conn, {
-        keymap: { removeLayer: { layerIndex } },
-      });
-
-      console.log(resp);
-      if (resp.keymap?.removeLayer?.ok) {
-        setKeymap(
-          produce((draft: any) => {
-            draft.layers.splice(layerIndex, 1);
-            draft.availableLayers++;
-          })
-        );
-      } else {
-        console.error("Remove error", resp.keymap?.removeLayer?.err);
-        throw new Error(
-          "Failed to remove layer:" + resp.keymap?.removeLayer?.err
-        );
-      }
-    }
-
     undoRedo?.(async () => {
-      let index = await doAdd();
-      return () => doRemove(index);
+      const { layerId } = await doAddLayer();
+
+      return async () => {
+        await doRemoveLayer(layerId);
+      };
     });
-  }, [conn, undoRedo, keymap]);
+  }, [undoRedo, doAddLayer, doRemoveLayer]);
 
   const removeLayer = useCallback(() => {
-    async function doRemove(layerIndex: number): Promise<void> {
-      if (!conn.conn || !keymap) {
-        throw new Error("Not connected");
-      }
-
-      const resp = await call_rpc(conn.conn, {
-        keymap: { removeLayer: { layerIndex } },
-      });
-
-      if (resp.keymap?.removeLayer?.ok) {
-        if (layerIndex == keymap.layers.length - 1) {
-          setSelectedLayerIndex(layerIndex - 1);
-        }
-        setKeymap(
-          produce((draft: any) => {
-            draft.layers.splice(layerIndex, 1);
-            draft.availableLayers++;
-          })
-        );
-      } else {
-        console.error("Remove error", resp.keymap?.removeLayer?.err);
-        throw new Error(
-          "Failed to remove layer:" + resp.keymap?.removeLayer?.err
-        );
-      }
+    const layerId = keymap?.layers[selectedLayerIndex]?.id;
+    if (layerId === undefined) {
+      return;
     }
 
-    async function doRestore(layerId: number, atIndex: number) {
-      if (!conn.conn) {
-        throw new Error("Not connected");
-      }
-
-      const resp = await call_rpc(conn.conn, {
-        keymap: { restoreLayer: { layerId, atIndex } },
-      });
-
-      console.log(resp);
-      if (resp.keymap?.restoreLayer?.ok) {
-        setKeymap(
-          produce((draft: any) => {
-            draft.layers.splice(atIndex, 0, resp!.keymap!.restoreLayer!.ok);
-            draft.availableLayers--;
-          })
-        );
-        setSelectedLayerIndex(atIndex);
-      } else {
-        console.error("Remove error", resp.keymap?.restoreLayer?.err);
-        throw new Error(
-          "Failed to restore layer:" + resp.keymap?.restoreLayer?.err
-        );
-      }
-    }
-
-    if (!keymap) {
-      throw new Error("No keymap loaded");
-    }
-
-    let index = selectedLayerIndex;
-    let layerId = keymap.layers[index].id;
     undoRedo?.(async () => {
-      await doRemove(index);
-      return () => doRestore(layerId, index);
+      const index = await doRemoveLayer(layerId);
+      return () => doRestoreLayer(layerId, index);
     });
-  }, [conn, undoRedo, selectedLayerIndex]);
+  }, [undoRedo, keymap, selectedLayerIndex, doRemoveLayer, doRestoreLayer]);
 
   const changeLayerName = useCallback(
-    (id: number, oldName: string, newName: string) => {
-      async function changeName(layerId: number, name: string) {
-        if (!conn.conn) {
-          throw new Error("Not connected");
-        }
-
-        const resp = await call_rpc(conn.conn, {
-          keymap: { setLayerProps: { layerId, name } },
-        });
+    (layerId: number, _oldName: string, newName: string) => {
+      async function changeName(name: string) {
+        const resp = await callKeymap({ setLayerProps: { layerId, name } });
 
         if (
-          resp.keymap?.setLayerProps ==
-          SetLayerPropsResponse.SET_LAYER_PROPS_RESP_OK
+          resp?.setLayerProps !== SetLayerPropsResponse.SET_LAYER_PROPS_RESP_OK
         ) {
-          setKeymap(
-            produce((draft: any) => {
-              const layer_index = draft.layers.findIndex(
-                (l: Layer) => l.id == layerId
-              );
-              draft.layers[layer_index].name = name;
-            })
-          );
-        } else {
-          throw new Error(
-            "Failed to change layer name:" + resp.keymap?.setLayerProps
-          );
+          throw new UserError("The keyboard could not change the layer's name.");
         }
+
+        editKeymap((draft) => {
+          findLayer(draft, layerId).name = name;
+        });
       }
 
       undoRedo?.(async () => {
-        await changeName(id, newName);
-        return async () => {
-          await changeName(id, oldName);
-        };
+        // The picker shows a number for a layer without a name, so take the old name from the keymap
+        const oldName = findLayer(getKeymap(), layerId).name;
+
+        await changeName(newName);
+        return () => changeName(oldName);
       });
     },
-    [conn, undoRedo, keymap]
+    [callKeymap, editKeymap, getKeymap, undoRedo]
   );
 
   useEffect(() => {
@@ -498,7 +314,7 @@ export default function Keyboard() {
     if (selectedLayerIndex > layers) {
       setSelectedLayerIndex(layers);
     }
-  }, [keymap, selectedLayerIndex]);
+  }, [keymap, selectedLayerIndex, setSelectedLayerIndex]);
 
   return (
     <div className="grid grid-cols-[auto_1fr] grid-rows-[1fr_minmax(10em,auto)] bg-base-300 max-w-full min-w-0 min-h-0">
@@ -562,6 +378,7 @@ export default function Keyboard() {
       {keymap && selectedBinding && (
         <div className="p-2 col-start-2 row-start-2 bg-base-200">
           <BehaviorBindingPicker
+            key={pickerVersion}
             binding={selectedBinding}
             behaviors={Object.values(behaviors)}
             layers={keymap.layers.map(({ id, name }, li) => ({

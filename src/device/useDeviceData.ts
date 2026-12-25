@@ -1,0 +1,280 @@
+import {
+  SetStateAction,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  ErrorConditions,
+  MetaError,
+  type RpcConnection,
+} from "@zmkfirmware/zmk-studio-ts-client";
+import type { GetBehaviorDetailsResponse } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
+import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
+import type { Keymap } from "@zmkfirmware/zmk-studio-ts-client/keymap";
+import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
+
+import { useNotices } from "../misc/Notices";
+import { ConnectionContext } from "../rpc/ConnectionContext";
+import { LockStateContext } from "../rpc/LockStateContext";
+import { call_rpc } from "../rpc/logging";
+import { useConnectedDeviceData } from "../rpc/useConnectedDeviceData";
+import { useSub } from "../usePubSub";
+import { readSettingsInfo } from "./featureDetect";
+
+export type BehaviorMap = Record<number, GetBehaviorDetailsResponse>;
+
+function useBehaviors(): BehaviorMap {
+  const connection = useContext(ConnectionContext);
+  const lockState = useContext(LockStateContext);
+  const { report } = useNotices();
+
+  const [behaviors, setBehaviors] = useState<BehaviorMap>({});
+
+  useEffect(() => {
+    setBehaviors({});
+
+    if (
+      !connection.conn ||
+      lockState != LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED
+    ) {
+      return;
+    }
+
+    let ignore = false;
+
+    async function load(conn: RpcConnection) {
+      const list = await call_rpc(conn, {
+        behaviors: { listAllBehaviors: true },
+      });
+
+      const map: BehaviorMap = {};
+      for (const behaviorId of list.behaviors?.listAllBehaviors?.behaviors ||
+        []) {
+        if (ignore) {
+          return;
+        }
+
+        try {
+          const resp = await call_rpc(conn, {
+            behaviors: { getBehaviorDetails: { behaviorId } },
+          });
+          const details = resp.behaviors?.getBehaviorDetails;
+
+          if (details) {
+            map[details.id] = details;
+          }
+        } catch (e) {
+          // Leave out only a behavior the keyboard cannot describe
+          if (
+            !(e instanceof MetaError) ||
+            e.condition === ErrorConditions.UNLOCK_REQUIRED
+          ) {
+            throw e;
+          }
+
+          console.error("No details for behavior", behaviorId, e);
+        }
+      }
+
+      if (!ignore) {
+        setBehaviors(map);
+      }
+    }
+
+    load(connection.conn).catch((e) => {
+      if (!ignore) {
+        report(e);
+      }
+    });
+
+    return () => {
+      ignore = true;
+    };
+  }, [connection, lockState, report]);
+
+  return behaviors;
+}
+
+function useLayouts() {
+  const [response] = useConnectedDeviceData(
+    { keymap: { getPhysicalLayouts: true } },
+    (r) => r.keymap?.getPhysicalLayouts,
+    true
+  );
+  const [selectedPhysicalLayoutIndex, setSelectedPhysicalLayoutIndex] =
+    useState(0);
+
+  // Select in the same render as the layouts appear, since the index must fit them
+  const [seen, setSeen] = useState(response);
+  if (seen !== response) {
+    setSeen(response);
+    setSelectedPhysicalLayoutIndex(response?.activeLayoutIndex || 0);
+  }
+
+  return {
+    layouts: response?.layouts,
+    selectedPhysicalLayoutIndex,
+    setSelectedPhysicalLayoutIndex,
+  };
+}
+
+function useKeymap() {
+  const [keymap, setKeymapState] = useConnectedDeviceData<Keymap>(
+    { keymap: { getKeymap: true } },
+    (r) => r.keymap?.getKeymap,
+    true
+  );
+
+  const latest = useRef(keymap);
+  latest.current = keymap;
+
+  // Get the keymap with every finished edit, also before React has rendered it
+  const getKeymap = useCallback(() => latest.current, []);
+
+  const setKeymap = useCallback(
+    (action: SetStateAction<Keymap | undefined>) => {
+      latest.current =
+        typeof action === "function" ? action(latest.current) : action;
+      setKeymapState(latest.current);
+    },
+    [setKeymapState]
+  );
+
+  return { keymap, getKeymap, setKeymap };
+}
+
+function useSettingsInfo() {
+  const connection = useContext(ConnectionContext);
+  const { notify, report } = useNotices();
+
+  const [settingsInfo, setSettingsInfo] = useState<Info | null | undefined>(
+    undefined
+  );
+  const announcedFor = useRef<RpcConnection | null>(null);
+
+  const missing = settingsInfo === null;
+
+  // Read the info again. Without the service nothing is sent
+  const refreshInfo = useCallback(async () => {
+    if (!connection.conn || missing) {
+      return null;
+    }
+
+    const info = await readSettingsInfo(connection.conn);
+    setSettingsInfo(info);
+    return info;
+  }, [connection, missing]);
+
+  useEffect(() => {
+    if (!connection.conn) {
+      setSettingsInfo(undefined);
+      return;
+    }
+
+    let ignore = false;
+
+    async function load(rpc: RpcConnection) {
+      let info: Info | null = null;
+      try {
+        info = await readSettingsInfo(rpc);
+      } catch (e) {
+        if (!ignore) {
+          report(e);
+        }
+      }
+
+      if (ignore) {
+        return;
+      }
+
+      setSettingsInfo(info);
+
+      // Tell this once per connection
+      if (info && announcedFor.current !== rpc) {
+        announcedFor.current = rpc;
+
+        if (info.lastSaveInterrupted) {
+          notify(
+            "The last save did not finish. The keyboard uses the settings from before it."
+          );
+        }
+
+        if (info.unreadableRecords > 0) {
+          notify(
+            `${info.unreadableRecords} saved settings could not be read by this firmware. They are kept unchanged until you edit them.`
+          );
+        }
+      }
+    }
+
+    load(connection.conn);
+
+    return () => {
+      ignore = true;
+    };
+  }, [connection, notify, report]);
+
+  return { settingsInfo, refreshInfo };
+}
+
+// Keep the last state the keyboard told, also while it is locked and refuses the question
+function useUnsaved(settingsInfo: Info | null | undefined): boolean {
+  const connection = useContext(ConnectionContext);
+  const [checked] = useConnectedDeviceData<boolean>(
+    { keymap: { checkUnsavedChanges: true } },
+    (r) => r.keymap?.checkUnsavedChanges,
+    true
+  );
+  const [unsaved, setUnsaved] = useState(false);
+
+  useSub("rpc_notification.keymap.unsavedChangesStatusChanged", setUnsaved);
+
+  useEffect(() => {
+    if (checked !== undefined) {
+      setUnsaved(checked);
+    }
+  }, [checked]);
+
+  useEffect(() => {
+    if (settingsInfo) {
+      setUnsaved(settingsInfo.unsaved);
+    }
+  }, [settingsInfo]);
+
+  useEffect(() => {
+    if (!connection.conn) {
+      setUnsaved(false);
+    }
+  }, [connection]);
+
+  return unsaved;
+}
+
+export function useDeviceData() {
+  const connection = useContext(ConnectionContext);
+  const info = useSettingsInfo();
+  const behaviors = useBehaviors();
+  const layouts = useLayouts();
+  const keymap = useKeymap();
+  const unsaved = useUnsaved(info.settingsInfo);
+  const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
+
+  useEffect(() => {
+    setSelectedLayerIndex(0);
+  }, [connection]);
+
+  return {
+    ...info,
+    behaviors,
+    ...layouts,
+    ...keymap,
+    unsaved,
+    selectedLayerIndex,
+    setSelectedLayerIndex,
+  };
+}
+
+export type DeviceData = ReturnType<typeof useDeviceData>;

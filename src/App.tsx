@@ -28,7 +28,9 @@ import {
   list_devices as serial_list_devices,
 } from "./tauri/serial";
 import Keyboard from "./keyboard/Keyboard";
-import { UndoRedoContext, useUndoRedo } from "./undoRedo";
+import { DeviceProvider, useDevice } from "./device/DeviceContext";
+import { SectionTabs, type Section } from "./SectionTabs";
+import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import { LockStateContext } from "./rpc/LockStateContext";
@@ -178,17 +180,10 @@ function useKeyboardConnection() {
 
 function Studio() {
   const { report } = useNotices();
-  const {
-    conn,
-    deviceName,
-    connect,
-    disconnect,
-    reload,
-  } = useKeyboardConnection();
+  const connection = useKeyboardConnection();
+  const { conn } = connection;
   const undoRedo = useUndoRedo(report);
-  const { reset, idle } = undoRedo;
-  const [showAbout, setShowAbout] = useState(false);
-  const [showLicenseNotice, setShowLicenseNotice] = useState(false);
+  const { reset } = undoRedo;
 
   const [lockState, setLockState] = useState<LockState>(
     LockState.ZMK_STUDIO_CORE_LOCK_STATE_LOCKED
@@ -221,6 +216,33 @@ function Studio() {
     updateLockState(conn.conn);
   }, [conn, reset, report]);
 
+  return (
+    <ConnectionContext.Provider value={conn}>
+      <LockStateContext.Provider value={lockState}>
+        <UndoRedoContext.Provider value={undoRedo.doIt}>
+          <DeviceProvider>
+            <Workspace connection={connection} undoRedo={undoRedo} />
+          </DeviceProvider>
+        </UndoRedoContext.Provider>
+      </LockStateContext.Provider>
+    </ConnectionContext.Provider>
+  );
+}
+
+interface WorkspaceProps {
+  connection: ReturnType<typeof useKeyboardConnection>;
+  undoRedo: UndoRedo;
+}
+
+function Workspace({ connection, undoRedo }: WorkspaceProps) {
+  const { conn, deviceName, connect, disconnect, reload } = connection;
+  const { reset, idle } = undoRedo;
+  const { report } = useNotices();
+  const { settingsInfo, refreshInfo, unsaved } = useDevice();
+  const [section, setSection] = useState<Section>("keys");
+  const [showAbout, setShowAbout] = useState(false);
+  const [showLicenseNotice, setShowLicenseNotice] = useState(false);
+
   const save = useCallback(async () => {
     await idle();
 
@@ -229,10 +251,19 @@ function Studio() {
     }
 
     const resp = await call_rpc(conn.conn, { keymap: { saveChanges: true } });
+
+    // Read the info after a failed save too, since it names the state of the storage
+    const info = await refreshInfo().catch((e) => {
+      report(e);
+      return null;
+    });
+
     if (!resp.keymap?.saveChanges?.ok) {
-      throw new UserError(saveErrorText(resp.keymap?.saveChanges?.err));
+      throw new UserError(
+        saveErrorText(resp.keymap?.saveChanges?.err, info?.storageState)
+      );
     }
-  }, [conn, idle]);
+  }, [conn, idle, refreshInfo, report]);
 
   const discard = useCallback(async () => {
     await idle();
@@ -269,42 +300,51 @@ function Studio() {
   }, [conn, idle, reset, reload]);
 
   return (
-    <ConnectionContext.Provider value={conn}>
-      <LockStateContext.Provider value={lockState}>
-        <UndoRedoContext.Provider value={undoRedo.doIt}>
-          <UnlockModal />
-          <ConnectModal
-            open={!conn.conn}
-            transports={TRANSPORTS}
-            onTransportCreated={connect}
-          />
-          <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
-          <LicenseNoticeModal
-            open={showLicenseNotice}
-            onClose={() => setShowLicenseNotice(false)}
-          />
-          <NoticeList className="fixed bottom-10 right-2 z-20 max-w-sm" />
-          <div className="bg-base-100 text-base-content h-full max-h-[100vh] w-full max-w-[100vw] inline-grid grid-cols-[auto] grid-rows-[auto_1fr_auto] overflow-hidden">
-            <AppHeader
-              connectedDeviceLabel={deviceName}
-              canUndo={undoRedo.canUndo}
-              canRedo={undoRedo.canRedo}
-              onUndo={undoRedo.undo}
-              onRedo={undoRedo.redo}
-              onSave={() => save().catch(report)}
-              onDiscard={() => discard().catch(report)}
-              onDisconnect={disconnect}
-              onResetSettings={() => resetSettings().catch(report)}
-            />
-            <Keyboard />
-            <AppFooter
-              onShowAbout={() => setShowAbout(true)}
-              onShowLicenseNotice={() => setShowLicenseNotice(true)}
-            />
-          </div>
-        </UndoRedoContext.Provider>
-      </LockStateContext.Provider>
-    </ConnectionContext.Provider>
+    <>
+      <UnlockModal />
+      <ConnectModal
+        open={!conn.conn}
+        transports={TRANSPORTS}
+        onTransportCreated={connect}
+      />
+      <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
+      <LicenseNoticeModal
+        open={showLicenseNotice}
+        onClose={() => setShowLicenseNotice(false)}
+      />
+      <NoticeList className="fixed bottom-10 right-2 z-20 max-w-sm" />
+      <div className="bg-base-100 text-base-content h-full max-h-[100vh] w-full max-w-[100vw] inline-grid grid-cols-[auto] grid-rows-[auto_auto_1fr_auto] overflow-hidden">
+        <AppHeader
+          connectedDeviceLabel={deviceName}
+          unsaved={unsaved}
+          canUndo={undoRedo.canUndo}
+          canRedo={undoRedo.canRedo}
+          onUndo={undoRedo.undo}
+          onRedo={undoRedo.redo}
+          onSave={() => save().catch(report)}
+          onDiscard={() => discard().catch(report)}
+          onDisconnect={disconnect}
+          onResetSettings={() => resetSettings().catch(report)}
+        />
+        <SectionTabs
+          settingsInfo={settingsInfo}
+          selected={section}
+          onSelected={setSection}
+        />
+        {section === "keys" ? (
+          <Keyboard />
+        ) : (
+          <p className="p-4 bg-base-300">
+            This version of the app cannot edit combos yet.
+          </p>
+        )}
+        <AppFooter
+          noSettingsService={settingsInfo === null}
+          onShowAbout={() => setShowAbout(true)}
+          onShowLicenseNotice={() => setShowLicenseNotice(true)}
+        />
+      </div>
+    </>
   );
 }
 
