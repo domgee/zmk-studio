@@ -150,6 +150,7 @@ describe("App", () => {
     await openMenu();
     await click("Disconnect");
     expect(dialogIsOpen()).toBe(true);
+    expect(screen.queryByText(/Discard loads the built-in keymap/)).toBeNull();
     expect(transportAbort.signal.aborted).toBe(false);
 
     await click("Discard");
@@ -200,6 +201,9 @@ describe("App", () => {
     expect(dialogIsOpen()).toBe(true);
     const dialog = screen.getByText("Unsaved changes").closest("dialog")!;
     expect(within(dialog).getByText(/it is damaged/)).toBeTruthy();
+    expect(
+      within(dialog).getByText(/Discard loads the built-in keymap/)
+    ).toBeTruthy();
     expect(transportAbort.signal.aborted).toBe(false);
   });
 
@@ -339,8 +343,9 @@ describe("App", () => {
   });
 
   describe("tells about the settings storage", () => {
-    const BUILT_IN = /could not be read, so the keyboard uses its built-in keymap/;
-    const CURRENT = /keeps its current settings until it restarts/;
+    const BUILT_IN = /may be using its built-in keymap/;
+    const CURRENT = /current settings stay until the keyboard restarts or you discard/;
+    const NOT_DELETED = /Your saved settings were not deleted/;
 
     const setState = (state: StorageState) =>
       (keyboard.info!.storageState = state);
@@ -400,13 +405,14 @@ describe("App", () => {
     });
 
     it("after a restore that fails, and reads the keymap again", async () => {
-      await openApp();
+      await openApp(() => setState(StorageState.STORAGE_MOUNT_FAILED));
+      expect(screen.getByText(NOT_DELETED)).toBeTruthy();
       keyboard.resetFails = true;
-      setState(StorageState.STORAGE_MARKER_UNREADABLE);
 
       await restoreStockSettings();
 
       expect(screen.getByText(/storage cannot be used/)).toBeTruthy();
+      expect(screen.queryByText(NOT_DELETED)).toBeNull();
       expect(
         screen.getAllByText("The keyboard could not restore its stock settings.")
       ).not.toHaveLength(0);

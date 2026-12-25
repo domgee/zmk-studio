@@ -54,7 +54,6 @@ describe("saveErrorText", () => {
 
   it.each([
     [StorageState.STORAGE_MOUNT_FAILED, "it could not be opened"],
-    [StorageState.STORAGE_CORRUPT, "it is damaged"],
     [
       StorageState.STORAGE_MARKER_UNREADABLE,
       "its factory reset marker could not be read or written",
@@ -63,7 +62,7 @@ describe("saveErrorText", () => {
     expect(
       saveErrorText(SaveChangesErrorCode.SAVE_CHANGES_ERR_GENERIC, state)
     ).toBe(
-      `The keyboard's settings storage cannot be used (${reason}). Nothing was saved. Restart the keyboard first. If that does not help, Restore Stock Settings clears the storage.`
+      `The keyboard's settings storage cannot be used (${reason}), so nothing was saved. Restart the keyboard first, and clear the storage with Restore Stock Settings only if that does not help.`
     );
   });
 
@@ -74,7 +73,18 @@ describe("saveErrorText", () => {
         StorageState.STORAGE_NEWER_FORMAT
       )
     ).toBe(
-      "The keyboard's settings storage cannot be used (it was written by a newer firmware). Nothing was saved. Install the newer firmware again to use the saved settings. Restore Stock Settings clears the storage instead."
+      "The keyboard's settings storage cannot be used (it was written by a newer firmware), so nothing was saved. Install the newer firmware again to use the saved settings, or clear the storage with Restore Stock Settings."
+    );
+  });
+
+  it("does not claim that nothing was saved when the storage is damaged", () => {
+    expect(
+      saveErrorText(
+        SaveChangesErrorCode.SAVE_CHANGES_ERR_GENERIC,
+        StorageState.STORAGE_CORRUPT
+      )
+    ).toBe(
+      "The keyboard's settings storage cannot be used (it is damaged), so the save may not have worked. Restart the keyboard and check your settings. If the storage still cannot be used, clear it with Restore Stock Settings."
     );
   });
 });

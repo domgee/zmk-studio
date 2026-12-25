@@ -37,6 +37,7 @@ import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { isStorageBroken } from "./device/featureDetect";
 import { RestartDialog } from "./device/RestartDialog";
 import { StorageWarning } from "./device/StorageWarning";
 import { restartHalf, SETTINGS_HALF_ID } from "./device/restartHalf";
@@ -256,6 +257,10 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const [restartHalfId, setRestartHalfId] = useState<number | undefined>(
     undefined
   );
+  // The last connection on which the user tried to restore the stock settings
+  const [restoreTriedOn, setRestoreTriedOn] = useState<RpcConnection | null>(
+    null
+  );
   const [showAbout, setShowAbout] = useState(false);
   const [showLicenseNotice, setShowLicenseNotice] = useState(false);
 
@@ -319,6 +324,8 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     if (!conn.conn) {
       return;
     }
+
+    setRestoreTriedOn(conn.conn);
 
     let resp: RequestResponse;
     try {
@@ -422,6 +429,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       <UnsavedChangesDialog
         state={guardState}
         locked={lockState !== LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED}
+        storageBroken={isStorageBroken(settingsInfo)}
         onChoice={guard.choose}
       />
       <RestartDialog
@@ -471,7 +479,10 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
             selected={section}
             onSelected={setSection}
           />
-          <StorageWarning settingsInfo={settingsInfo} />
+          <StorageWarning
+            settingsInfo={settingsInfo}
+            restoreTried={!!conn.conn && restoreTriedOn === conn.conn}
+          />
         </div>
         <div
           className={`grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] min-w-0 min-h-0 ${

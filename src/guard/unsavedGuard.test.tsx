@@ -306,6 +306,7 @@ describe("UnsavedChangesDialog", () => {
     <UnsavedChangesDialog
       state={{ phase: "asking", action, checkFailed: props.checkFailed }}
       locked={props.locked}
+      storageBroken={false}
       onChoice={onChoice}
     />
   );
@@ -349,6 +350,7 @@ describe("UnsavedChangesDialog", () => {
       <UnsavedChangesDialog
         state={{ phase: "working", action: { kind: "close" } }}
         locked={false}
+        storageBroken={false}
         onChoice={() => {}}
       />
     );

@@ -7,46 +7,62 @@ import {
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { StorageWarning } from "./StorageWarning";
 
-const show = (info: Partial<Info> | null | undefined) => {
-  render(<StorageWarning settingsInfo={info && Info.fromPartial(info)} />);
+const show = (
+  info: Partial<Info> | null | undefined,
+  restoreTried = false
+) => {
+  render(
+    <StorageWarning
+      settingsInfo={info && Info.fromPartial(info)}
+      restoreTried={restoreTried}
+    />
+  );
   return screen.queryByRole("alert")?.textContent;
 };
 
 const RESTART =
-  "Restart the keyboard first. If that does not help, Restore Stock Settings clears the storage.";
+  "Restart the keyboard first, and clear the storage with Restore Stock Settings only if that does not help.";
 
 describe("StorageWarning", () => {
   it.each([
     [
       StorageState.STORAGE_MOUNT_FAILED,
-      `The keyboard's settings storage cannot be used (it could not be opened). The saved settings could not be read, so the keyboard uses its built-in keymap. Changes cannot be saved. Your saved settings were not deleted. ${RESTART}`,
+      `The keyboard's settings storage cannot be used (it could not be opened), so changes cannot be saved. The keyboard may be using its built-in keymap instead of your saved settings. Your saved settings were not deleted. ${RESTART}`,
     ],
     [
       StorageState.STORAGE_NEWER_FORMAT,
-      "The keyboard's settings storage cannot be used (it was written by a newer firmware). The saved settings could not be read, so the keyboard uses its built-in keymap. Changes cannot be saved. Your saved settings were not deleted. Install the newer firmware again to use the saved settings. Restore Stock Settings clears the storage instead.",
+      "The keyboard's settings storage cannot be used (it was written by a newer firmware), so changes cannot be saved. The keyboard may be using its built-in keymap instead of your saved settings. Your saved settings were not deleted. Install the newer firmware again to use the saved settings, or clear the storage with Restore Stock Settings.",
     ],
     [
       StorageState.STORAGE_CORRUPT,
-      `The keyboard's settings storage cannot be used (it is damaged). The saved settings could not be read, so the keyboard uses its built-in keymap. Changes cannot be saved. Your saved settings were not deleted. ${RESTART}`,
+      `The keyboard's settings storage cannot be used (it is damaged), so changes cannot be saved. The keyboard may be using its built-in keymap instead of your saved settings. Your saved settings were not deleted. ${RESTART}`,
     ],
     [
       StorageState.STORAGE_MARKER_UNREADABLE,
-      `The keyboard's settings storage cannot be used (its factory reset marker could not be read or written). The saved settings could not be read, so the keyboard uses its built-in keymap. Changes cannot be saved. ${RESTART}`,
+      `The keyboard's settings storage cannot be used (its factory reset marker could not be read or written), so changes cannot be saved. The keyboard may be using its built-in keymap instead of your saved settings. ${RESTART}`,
     ],
     [
       99 as StorageState,
-      `The keyboard's settings storage cannot be used (the reason is unknown). The saved settings could not be read, so the keyboard uses its built-in keymap. Changes cannot be saved. Your saved settings were not deleted. ${RESTART}`,
+      `The keyboard's settings storage cannot be used (the reason is unknown), so changes cannot be saved. The keyboard may be using its built-in keymap instead of your saved settings. Your saved settings were not deleted. ${RESTART}`,
     ],
   ])("explains state %s and cannot be dismissed", (storageState, text) => {
     expect(show({ storageState })).toBe(text);
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("does not claim the built-in keymap while unsaved changes are in use", () => {
+  it("tells what ends the use of unsaved changes", () => {
     expect(
       show({ storageState: StorageState.STORAGE_CORRUPT, unsaved: true })
     ).toBe(
-      `The keyboard's settings storage cannot be used (it is damaged). The keyboard keeps its current settings until it restarts. Changes cannot be saved. Your saved settings were not deleted. ${RESTART}`
+      `The keyboard's settings storage cannot be used (it is damaged), so changes cannot be saved. The current settings stay until the keyboard restarts or you discard, and Discard loads the built-in keymap. Your saved settings were not deleted. ${RESTART}`
+    );
+  });
+
+  it("does not promise that the saved settings are there after a restore was tried", () => {
+    expect(
+      show({ storageState: StorageState.STORAGE_MOUNT_FAILED }, true)
+    ).toBe(
+      `The keyboard's settings storage cannot be used (it could not be opened), so changes cannot be saved. The keyboard may be using its built-in keymap instead of your saved settings. ${RESTART}`
     );
   });
 

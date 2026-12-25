@@ -105,29 +105,30 @@ const STORAGE_REASONS: Partial<Record<StorageState, string>> = {
 const storageProblem = (state: StorageState) =>
   `The keyboard's settings storage cannot be used (${
     STORAGE_REASONS[state] ?? "the reason is unknown"
-  }).`;
+  })`;
 
 // Name the reset last, since it is the only step that deletes something
 const storageAdvice = (state: StorageState) =>
   state === StorageState.STORAGE_NEWER_FORMAT
-    ? "Install the newer firmware again to use the saved settings. Restore Stock Settings clears the storage instead."
-    : "Restart the keyboard first. If that does not help, Restore Stock Settings clears the storage.";
+    ? "Install the newer firmware again to use the saved settings, or clear the storage with Restore Stock Settings."
+    : "Restart the keyboard first, and clear the storage with Restore Stock Settings only if that does not help.";
 
-export function storageWarningText({
-  storageState,
-  unsaved,
-}: Pick<Info, "storageState" | "unsaved">): string {
+export function storageWarningText(
+  { storageState, unsaved }: Pick<Info, "storageState" | "unsaved">,
+  restoreTried: boolean
+): string {
   const sentences = [
-    storageProblem(storageState),
-    // Unsaved changes are still in use, for example when the storage failed during a save
+    `${storageProblem(storageState)}, so changes cannot be saved.`,
     unsaved
-      ? "The keyboard keeps its current settings until it restarts."
-      : "The saved settings could not be read, so the keyboard uses its built-in keymap.",
-    "Changes cannot be saved.",
+      ? "The current settings stay until the keyboard restarts or you discard, and Discard loads the built-in keymap."
+      : "The keyboard may be using its built-in keymap instead of your saved settings.",
   ];
 
-  // A restore that was cut off leaves this state too, and that one may have deleted them
-  if (storageState !== StorageState.STORAGE_MARKER_UNREADABLE) {
+  // A restore that failed or was cut off can have deleted them, and the marker state can come from one before this connection
+  if (
+    !restoreTried &&
+    storageState !== StorageState.STORAGE_MARKER_UNREADABLE
+  ) {
     sentences.push("Your saved settings were not deleted.");
   }
 
@@ -138,8 +139,13 @@ export function saveErrorText(
   code: SaveChangesErrorCode | undefined,
   storageState?: StorageState
 ): string {
+  // The storage can break after the new settings were written
+  if (storageState === StorageState.STORAGE_CORRUPT) {
+    return `${storageProblem(storageState)}, so the save may not have worked. Restart the keyboard and check your settings. If the storage still cannot be used, clear it with Restore Stock Settings.`;
+  }
+
   if (storageState) {
-    return `${storageProblem(storageState)} Nothing was saved. ${storageAdvice(storageState)}`;
+    return `${storageProblem(storageState)}, so nothing was saved. ${storageAdvice(storageState)}`;
   }
 
   if (code === SaveChangesErrorCode.SAVE_CHANGES_ERR_NO_SPACE) {

@@ -4,9 +4,10 @@ import {
   NoResponseError,
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
-import type {
-  FeatureId,
-  Info,
+import {
+  type FeatureId,
+  type Info,
+  StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { call_rpc } from "../rpc/logging";
 
@@ -40,3 +41,7 @@ export function hasFeature(
 ): boolean {
   return !!info?.features.some((f) => f.id === id);
 }
+
+// Tell whether the keyboard reports that it can neither read nor save its settings
+export const isStorageBroken = (info: Info | null | undefined): info is Info =>
+  !!info && info.storageState !== StorageState.STORAGE_READY;

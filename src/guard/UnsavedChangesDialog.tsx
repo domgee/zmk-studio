@@ -4,12 +4,14 @@ import type { GuardChoice, GuardState } from "./unsavedGuard";
 export interface UnsavedChangesDialogProps {
   state: GuardState;
   locked: boolean;
+  storageBroken: boolean;
   onChoice: (choice: GuardChoice) => void;
 }
 
 export const UnsavedChangesDialog = ({
   state,
   locked,
+  storageBroken,
   onChoice,
 }: UnsavedChangesDialogProps) => {
   const open = state.phase === "asking" || state.phase === "working";
@@ -54,6 +56,12 @@ export const UnsavedChangesDialog = ({
       onCancel={() => onChoice("cancel")}
     >
       <p>{text}</p>
+      {storageBroken && !checkFailed && !locked && (
+        <p>
+          The settings storage cannot be used, so Discard loads the built-in
+          keymap.
+        </p>
+      )}
       {needsUnlock && (
         <p>The restart needs the unlock too. Press the Studio unlock key.</p>
       )}
