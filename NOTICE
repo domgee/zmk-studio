@@ -13,6 +13,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-The Bluetooth and serial transports include changes from
-https://github.com/danielsvane/zmk-studio, copyright 2026 Daniel Svane,
-licensed under the Apache License, Version 2.0.
+The Bluetooth and serial transports and the key position picker include
+changes from https://github.com/danielsvane/zmk-studio, copyright 2026
+Daniel Svane, licensed under the Apache License, Version 2.0.

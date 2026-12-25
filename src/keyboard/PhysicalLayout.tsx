@@ -31,6 +31,7 @@ export function deserializeLayoutZoom(value: string): LayoutZoom {
 interface PhysicalLayoutProps {
   positions: Array<KeyPosition>;
   selectedPosition?: number;
+  selectedPositions?: number[];
   oneU?: number;
   hoverZoom?: boolean;
   zoom?: LayoutZoom;
@@ -77,6 +78,7 @@ function scalePosition(
 export const PhysicalLayout = ({
   positions,
   selectedPosition,
+  selectedPositions,
   oneU = 48,
   onPositionClicked,
   ...props
@@ -134,7 +136,9 @@ export const PhysicalLayout = ({
       >
         <Key
           oneU={oneU}
-          selected={idx === selectedPosition}
+          selected={
+            idx === selectedPosition || selectedPositions?.includes(idx)
+          }
           {...p}
         />
       </div>
