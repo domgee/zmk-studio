@@ -1,6 +1,7 @@
 import {
   ErrorConditions,
   MetaError,
+  NoResponseError,
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import { readSettingsInfo } from "../device/featureDetect";
@@ -21,7 +22,12 @@ export async function readUnsavedChanges(
     const resp = await call_rpc(conn, {
       keymap: { checkUnsavedChanges: true },
     });
-    return !!resp.keymap?.checkUnsavedChanges || getLastKnown();
+    const unsaved = resp.keymap?.checkUnsavedChanges;
+    if (unsaved === undefined) {
+      throw new NoResponseError();
+    }
+
+    return unsaved || getLastKnown();
   } catch (e) {
     if (
       e instanceof MetaError &&

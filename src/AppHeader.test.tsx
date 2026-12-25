@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { RpcConnection } from "@zmkfirmware/zmk-studio-ts-client";
+import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import { UsbState, type Half } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { AppHeader } from "./AppHeader";
+import { ConnectionContext } from "./rpc/ConnectionContext";
+import { LockStateContext } from "./rpc/LockStateContext";
 
 const half = (id: number, name: string, connected: boolean): Half => ({
   id,
@@ -45,6 +49,38 @@ describe("the device menu", () => {
     await openMenu({ halves: undefined });
 
     expect(restartItems()).toEqual([]);
+  });
+
+  it("blocks a restore of the stock settings while the header is busy", async () => {
+    const header = (busy: boolean) => (
+      <ConnectionContext.Provider value={{ conn: {} as RpcConnection }}>
+        <LockStateContext.Provider
+          value={LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED}
+        >
+          <AppHeader connectedDeviceLabel="Keyboard" busy={busy} />
+        </LockStateContext.Provider>
+      </ConnectionContext.Provider>
+    );
+    const { rerender } = render(header(true));
+    await act(async () => {
+      fireEvent.click(screen.getByText("Keyboard"));
+    });
+    const item = screen.getByRole("menuitem", {
+      name: "Restore Stock Settings",
+    });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+
+    rerender(header(false));
+    await act(async () => {
+      fireEvent.click(item);
+    });
+    const confirm = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Restore Stock Settings",
+    });
+    expect(confirm.disabled).toBe(false);
+
+    rerender(header(true));
+    expect(confirm.disabled).toBe(true);
   });
 
   it("asks for fresh states when it opens", async () => {

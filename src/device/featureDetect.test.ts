@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorConditions,
   MetaError,
+  NoResponseError,
   type RpcConnection,
   RpcTimeoutError,
 } from "@zmkfirmware/zmk-studio-ts-client";
@@ -42,6 +43,14 @@ describe("readSettingsInfo", () => {
 
     expect(result).toBeNull();
     expect(hasFeature(result, FeatureId.FEATURE_COMBOS)).toBe(false);
+  });
+
+  it("does not take a reply without the info for a missing service", async () => {
+    call_rpc.mockResolvedValue({ settings: {} });
+
+    await expect(readSettingsInfo(conn)).rejects.toBeInstanceOf(
+      NoResponseError
+    );
   });
 
   it("throws other errors", async () => {

@@ -19,7 +19,7 @@ import type { Half } from "@zmkfirmware/zmk-studio-ts-client/settings";
 export interface AppHeaderProps {
   connectedDeviceLabel?: string;
   unsaved?: boolean;
-  // Block Save and Discard while one of them, or a check before leaving, is running
+  // Block Save, Discard and Restore while one of them, or a check before leaving, is running
   busy?: boolean;
   onSave?: () => void | Promise<void>;
   onDiscard?: () => void | Promise<void>;
@@ -90,7 +90,8 @@ export const AppHeader = ({
               Cancel
             </Button>
             <Button
-              className="rounded bg-base-200 hover:bg-base-300 px-3 py-2"
+              className="rounded bg-base-200 hover:bg-base-300 disabled:opacity-50 px-3 py-2"
+              isDisabled={busy}
               onPress={() => {
                 setShowSettingsReset(false);
                 onResetSettings?.();
@@ -118,7 +119,8 @@ export const AppHeader = ({
               Disconnect
             </MenuItem>
             <MenuItem
-              className="px-2 py-1 hover:bg-base-200"
+              className="px-2 py-1 hover:bg-base-200 rac-disabled:opacity-50"
+              isDisabled={busy}
               onAction={() => setShowSettingsReset(true)}
             >
               Restore Stock Settings

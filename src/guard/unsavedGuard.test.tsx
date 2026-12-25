@@ -252,6 +252,16 @@ describe("readUnsavedChanges", () => {
     expect(await readUnsavedChanges(conn, () => true)).toBe(true);
   });
 
+  it("throws when a reply lacks the answer", async () => {
+    call_rpc
+      .mockRejectedValueOnce(new MetaError(ErrorConditions.RPC_NOT_FOUND))
+      .mockResolvedValueOnce({ keymap: {} });
+
+    await expect(readUnsavedChanges(conn, () => false)).rejects.toBeInstanceOf(
+      NoResponseError
+    );
+  });
+
   it("throws other errors of a live connection", async () => {
     call_rpc
       .mockRejectedValueOnce(new MetaError(ErrorConditions.RPC_NOT_FOUND))

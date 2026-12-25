@@ -1,6 +1,7 @@
 import {
   ErrorConditions,
   MetaError,
+  NoResponseError,
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import type {
@@ -15,7 +16,12 @@ export async function readSettingsInfo(
 ): Promise<Info | null> {
   try {
     const resp = await call_rpc(conn, { settings: { getInfo: true } });
-    return resp.settings?.getInfo ?? null;
+    const info = resp.settings?.getInfo;
+    if (!info) {
+      throw new NoResponseError();
+    }
+
+    return info;
   } catch (e) {
     if (
       e instanceof MetaError &&
