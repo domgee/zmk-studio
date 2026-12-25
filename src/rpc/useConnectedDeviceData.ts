@@ -5,6 +5,7 @@ import { call_rpc } from "./logging";
 
 import { Request, RequestResponse } from "@zmkfirmware/zmk-studio-ts-client";
 import { LockStateContext } from "./LockStateContext";
+import { useNotices } from "../misc/Notices";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 
 export function useConnectedDeviceData<T>(
@@ -14,6 +15,7 @@ export function useConnectedDeviceData<T>(
 ): [T | undefined, React.Dispatch<SetStateAction<T | undefined>>] {
   let connection = useContext(ConnectionContext);
   let lockState = useContext(LockStateContext);
+  const { report } = useNotices();
   let [data, setData] = useState<T | undefined>(undefined);
 
   useEffect(
@@ -33,10 +35,16 @@ export function useConnectedDeviceData<T>(
           return;
         }
 
-        let response = response_mapper(await call_rpc(connection.conn, req));
+        try {
+          let response = response_mapper(await call_rpc(connection.conn, req));
 
-        if (!ignore) {
-          setData(response);
+          if (!ignore) {
+            setData(response);
+          }
+        } catch (e) {
+          if (!ignore) {
+            report(e);
+          }
         }
       }
 

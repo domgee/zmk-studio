@@ -1,11 +1,21 @@
 import { AppHeader } from "./AppHeader";
 
-import { create_rpc_connection } from "@zmkfirmware/zmk-studio-ts-client";
-import { call_rpc } from "./rpc/logging";
+import {
+  create_rpc_connection,
+  type RpcConnection,
+} from "@zmkfirmware/zmk-studio-ts-client";
+import { call_rpc, mark_closed, on_unusable } from "./rpc/logging";
+import {
+  LOST_CONNECTION_TEXT,
+  noFirstAnswerText,
+  errorText,
+  saveErrorText,
+  UserError,
+} from "./rpc/errors";
 
 import type { Notification } from "@zmkfirmware/zmk-studio-ts-client/studio";
 import { ConnectionState, ConnectionContext } from "./rpc/ConnectionContext";
-import { Dispatch, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ConnectModal, TransportFactory } from "./ConnectModal";
 
 import type { RpcTransport } from "@zmkfirmware/zmk-studio-ts-client/transport/index";
@@ -23,10 +33,10 @@ import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import { LockStateContext } from "./rpc/LockStateContext";
 import { UnlockModal } from "./UnlockModal";
-import { valueAfter } from "./misc/async";
 import { AppFooter } from "./AppFooter";
 import { AboutModal } from "./AboutModal";
 import { LicenseNoticeModal } from "./misc/LicenseNoticeModal";
+import { NoticeList, NoticesProvider, useNotices } from "./misc/Notices";
 
 const TRANSPORTS: TransportFactory[] = [
   {
@@ -46,109 +56,139 @@ const TRANSPORTS: TransportFactory[] = [
   },
 ];
 
+// Pass on notifications until the stream ends, which it does when the connection closes
 async function listen_for_notifications(
-  notification_stream: ReadableStream<Notification>,
-  signal: AbortSignal
+  notification_stream: ReadableStream<Notification>
 ): Promise<void> {
   let reader = notification_stream.getReader();
-  const onAbort = () => {
-    reader.cancel();
-    reader.releaseLock();
-  };
-  signal.addEventListener("abort", onAbort, { once: true });
-  do {
-    let pub = usePub();
+  let pub = usePub();
 
-    try {
-      let { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-
-      if (!value) {
-        continue;
-      }
-
-      console.log("Notification", value);
-      pub("rpc_notification", value);
-
-      const subsystem = Object.entries(value).find(
-        ([_k, v]) => v !== undefined
-      );
-      if (!subsystem) {
-        continue;
-      }
-
-      const [subId, subData] = subsystem;
-      const event = Object.entries(subData).find(([_k, v]) => v !== undefined);
-
-      if (!event) {
-        continue;
-      }
-
-      const [eventName, eventData] = event;
-      const topic = ["rpc_notification", subId, eventName].join(".");
-
-      pub(topic, eventData);
-    } catch (e) {
-      signal.removeEventListener("abort", onAbort);
-      reader.releaseLock();
-      throw e;
+  while (true) {
+    let { done, value } = await reader.read();
+    if (done) {
+      return;
     }
-  } while (true);
 
-  signal.removeEventListener("abort", onAbort);
-  reader.releaseLock();
-  notification_stream.cancel();
-}
+    if (!value) {
+      continue;
+    }
 
-async function connect(
-  transport: RpcTransport,
-  setConn: Dispatch<ConnectionState>,
-  setConnectedDeviceName: Dispatch<string | undefined>,
-  signal: AbortSignal
-) {
-  let conn = await create_rpc_connection(transport, { signal });
+    console.log("Notification", value);
+    pub("rpc_notification", value);
 
-  let details = await Promise.race([
-    call_rpc(conn, { core: { getDeviceInfo: true } })
-      .then((r) => r?.core?.getDeviceInfo)
-      .catch((e) => {
-        console.error("Failed first RPC call", e);
-        return undefined;
-      }),
-    valueAfter(undefined, 1000),
-  ]);
+    const subsystem = Object.entries(value).find(([_k, v]) => v !== undefined);
+    if (!subsystem) {
+      continue;
+    }
 
-  if (!details) {
-    // TODO: Show a proper toast/alert not using `window.alert`
-    window.alert("Failed to connect to the chosen device");
-    return;
+    const [subId, subData] = subsystem;
+    const event = Object.entries(subData).find(([_k, v]) => v !== undefined);
+    if (!event) {
+      continue;
+    }
+
+    const [eventName, eventData] = event;
+    pub(["rpc_notification", subId, eventName].join("."), eventData);
   }
-
-  listen_for_notifications(conn.notification_readable, signal)
-    .then(() => {
-      setConnectedDeviceName(undefined);
-      setConn({ conn: null });
-    })
-    .catch((_e) => {
-      setConnectedDeviceName(undefined);
-      setConn({ conn: null });
-    });
-
-  setConnectedDeviceName(details.name);
-  setConn({ conn });
 }
 
-function App() {
+// Allow for a slow Bluetooth link, but do not leave the user waiting for a keyboard that sends its answers elsewhere
+const FIRST_ANSWER_TIMEOUT_MS = 3000;
+
+function useKeyboardConnection() {
+  const { notify } = useNotices();
   const [conn, setConn] = useState<ConnectionState>({ conn: null });
-  const [connectedDeviceName, setConnectedDeviceName] = useState<
-    string | undefined
-  >(undefined);
-  const [doIt, undo, redo, canUndo, canRedo, reset] = useUndoRedo();
+  const [deviceName, setDeviceName] = useState<string | undefined>(undefined);
+  const endCurrent = useRef<((message?: string) => void) | null>(null);
+
+  const connect = useCallback(
+    async (transport: RpcTransport, isWireless: boolean) => {
+      endCurrent.current?.();
+
+      const abort = new AbortController();
+      const rpc = create_rpc_connection(transport, { signal: abort.signal });
+
+      let ended = false;
+      const end = (message?: string) => {
+        if (ended) {
+          return;
+        }
+
+        ended = true;
+        mark_closed(rpc);
+        abort.abort("Connection closed");
+        // Abort the transport directly too, since a stuck write can keep the streams from ending
+        transport.abortController.abort("Connection closed");
+
+        if (endCurrent.current === end) {
+          endCurrent.current = null;
+          setDeviceName(undefined);
+          setConn({ conn: null });
+        }
+
+        if (message) {
+          notify(message);
+        }
+      };
+      endCurrent.current = end;
+
+      listen_for_notifications(rpc.notification_readable)
+        .catch((e) => console.log("Notifications ended", e))
+        .then(() => end(LOST_CONNECTION_TEXT));
+
+      let name: string | undefined;
+      try {
+        const resp = await call_rpc(
+          rpc,
+          { core: { getDeviceInfo: true } },
+          { timeoutMs: FIRST_ANSWER_TIMEOUT_MS }
+        );
+        name = resp.core?.getDeviceInfo?.name;
+      } catch (e) {
+        console.error("Failed first RPC call", e);
+      }
+
+      if (name === undefined) {
+        end(noFirstAnswerText(isWireless));
+        return;
+      }
+
+      if (ended) {
+        return;
+      }
+
+      on_unusable(rpc, (e) => end(errorText(e)));
+      setDeviceName(name);
+      setConn({ conn: rpc });
+    },
+    [notify]
+  );
+
+  // Close without a message, for a connection the user or the app ends on purpose
+  const disconnect = useCallback(() => endCurrent.current?.(), []);
+
+  // Make every part read its data from the keyboard again
+  const reload = useCallback(
+    () => setConn((old) => (old.conn ? { conn: old.conn } : old)),
+    []
+  );
+
+  return { conn, deviceName, connect, disconnect, reload };
+}
+
+function Studio() {
+  const { report } = useNotices();
+  const {
+    conn,
+    deviceName,
+    connect,
+    disconnect,
+    reload,
+  } = useKeyboardConnection();
+  const undoRedo = useUndoRedo(report);
+  const { reset, idle } = undoRedo;
   const [showAbout, setShowAbout] = useState(false);
   const [showLicenseNotice, setShowLicenseNotice] = useState(false);
-  const [connectionAbort, setConnectionAbort] = useState(new AbortController());
 
   const [lockState, setLockState] = useState<LockState>(
     LockState.ZMK_STUDIO_CORE_LOCK_STATE_LOCKED
@@ -159,133 +199,102 @@ function App() {
   });
 
   useEffect(() => {
-    if (!conn) {
+    if (!conn.conn) {
       reset();
       setLockState(LockState.ZMK_STUDIO_CORE_LOCK_STATE_LOCKED);
+      return;
     }
 
-    async function updateLockState() {
-      if (!conn.conn) {
-        return;
-      }
+    async function updateLockState(rpc: RpcConnection) {
+      try {
+        const resp = await call_rpc(rpc, { core: { getLockState: true } });
 
-      let locked_resp = await call_rpc(conn.conn, {
-        core: { getLockState: true },
-      });
-
-      setLockState(
-        locked_resp.core?.getLockState ||
-          LockState.ZMK_STUDIO_CORE_LOCK_STATE_LOCKED
-      );
-    }
-
-    updateLockState();
-  }, [conn, setLockState]);
-
-  const save = useCallback(() => {
-    async function doSave() {
-      if (!conn.conn) {
-        return;
-      }
-
-      let resp = await call_rpc(conn.conn, { keymap: { saveChanges: true } });
-      if (!resp.keymap?.saveChanges || resp.keymap?.saveChanges.err) {
-        console.error("Failed to save changes", resp.keymap?.saveChanges);
+        setLockState(
+          resp.core?.getLockState ||
+            LockState.ZMK_STUDIO_CORE_LOCK_STATE_LOCKED
+        );
+      } catch (e) {
+        report(e);
       }
     }
 
-    doSave();
-  }, [conn]);
+    updateLockState(conn.conn);
+  }, [conn, reset, report]);
 
-  const discard = useCallback(() => {
-    async function doDiscard() {
-      if (!conn.conn) {
-        return;
-      }
+  const save = useCallback(async () => {
+    await idle();
 
-      let resp = await call_rpc(conn.conn, {
-        keymap: { discardChanges: true },
-      });
-      if (!resp.keymap?.discardChanges) {
-        console.error("Failed to discard changes", resp);
-      }
-
-      reset();
-      setConn({ conn: conn.conn });
+    if (!conn.conn) {
+      return;
     }
 
-    doDiscard();
-  }, [conn]);
+    const resp = await call_rpc(conn.conn, { keymap: { saveChanges: true } });
+    if (!resp.keymap?.saveChanges?.ok) {
+      throw new UserError(saveErrorText(resp.keymap?.saveChanges?.err));
+    }
+  }, [conn, idle]);
 
-  const resetSettings = useCallback(() => {
-    async function doReset() {
-      if (!conn.conn) {
-        return;
-      }
+  const discard = useCallback(async () => {
+    await idle();
 
-      let resp = await call_rpc(conn.conn, {
-        core: { resetSettings: true },
-      });
-      if (!resp.core?.resetSettings) {
-        console.error("Failed to settings reset", resp);
-      }
-
-      reset();
-      setConn({ conn: conn.conn });
+    if (!conn.conn) {
+      return;
     }
 
-    doReset();
-  }, [conn]);
-
-  const disconnect = useCallback(() => {
-    async function doDisconnect() {
-      if (!conn.conn) {
-        return;
-      }
-
-      await conn.conn.request_writable.close();
-      connectionAbort.abort("User disconnected");
-      setConnectionAbort(new AbortController());
+    const resp = await call_rpc(conn.conn, {
+      keymap: { discardChanges: true },
+    });
+    if (!resp.keymap?.discardChanges) {
+      throw new UserError("The keyboard could not discard the changes.");
     }
 
-    doDisconnect();
-  }, [conn]);
+    reset();
+    reload();
+  }, [conn, idle, reset, reload]);
 
-  const onConnect = useCallback(
-    (t: RpcTransport) => {
-      const ac = new AbortController();
-      setConnectionAbort(ac);
-      connect(t, setConn, setConnectedDeviceName, ac.signal);
-    },
-    [setConn, setConnectedDeviceName, setConnectedDeviceName]
-  );
+  const resetSettings = useCallback(async () => {
+    await idle();
+
+    if (!conn.conn) {
+      return;
+    }
+
+    const resp = await call_rpc(conn.conn, { core: { resetSettings: true } });
+    if (!resp.core?.resetSettings) {
+      throw new UserError("The keyboard could not restore its stock settings.");
+    }
+
+    reset();
+    reload();
+  }, [conn, idle, reset, reload]);
 
   return (
     <ConnectionContext.Provider value={conn}>
       <LockStateContext.Provider value={lockState}>
-        <UndoRedoContext.Provider value={doIt}>
+        <UndoRedoContext.Provider value={undoRedo.doIt}>
           <UnlockModal />
           <ConnectModal
             open={!conn.conn}
             transports={TRANSPORTS}
-            onTransportCreated={onConnect}
+            onTransportCreated={connect}
           />
           <AboutModal open={showAbout} onClose={() => setShowAbout(false)} />
           <LicenseNoticeModal
             open={showLicenseNotice}
             onClose={() => setShowLicenseNotice(false)}
           />
+          <NoticeList className="fixed bottom-10 right-2 z-20 max-w-sm" />
           <div className="bg-base-100 text-base-content h-full max-h-[100vh] w-full max-w-[100vw] inline-grid grid-cols-[auto] grid-rows-[auto_1fr_auto] overflow-hidden">
             <AppHeader
-              connectedDeviceLabel={connectedDeviceName}
-              canUndo={canUndo}
-              canRedo={canRedo}
-              onUndo={undo}
-              onRedo={redo}
-              onSave={save}
-              onDiscard={discard}
+              connectedDeviceLabel={deviceName}
+              canUndo={undoRedo.canUndo}
+              canRedo={undoRedo.canRedo}
+              onUndo={undoRedo.undo}
+              onRedo={undoRedo.redo}
+              onSave={() => save().catch(report)}
+              onDiscard={() => discard().catch(report)}
               onDisconnect={disconnect}
-              onResetSettings={resetSettings}
+              onResetSettings={() => resetSettings().catch(report)}
             />
             <Keyboard />
             <AppFooter
@@ -296,6 +305,14 @@ function App() {
         </UndoRedoContext.Provider>
       </LockStateContext.Provider>
     </ConnectionContext.Provider>
+  );
+}
+
+function App() {
+  return (
+    <NoticesProvider>
+      <Studio />
+    </NoticesProvider>
   );
 }
 

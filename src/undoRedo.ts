@@ -1,86 +1,138 @@
-import { createContext, useMemo, useState } from "react";
+import { createContext, useCallback, useMemo, useRef, useState } from "react";
 
 export type UndoCallback = () => Promise<void>;
 
 export type DoCallback = () => Promise<UndoCallback>;
 
-export function useUndoRedo(): [
-  (dc: DoCallback) => Promise<void>,
-  () => Promise<void>,
-  () => Promise<void>,
-  boolean,
-  boolean,
-  () => void
-] {
-  const [locked, setLocked] = useState<boolean>(false);
-  const [undoStack, setUndoStack] = useState<Array<[DoCallback, UndoCallback]>>(
-    []
-  );
-  const [redoStack, setRedoStack] = useState<Array<DoCallback>>([]);
-
-  const canUndo = useMemo(
-    () => !locked && undoStack.length > 0,
-    [locked, undoStack]
-  );
-  const canRedo = useMemo(
-    () => !locked && redoStack.length > 0,
-    [locked, redoStack]
-  );
-
-  const doIt = async (doCb: DoCallback, preserveRedo?: boolean) => {
-    setLocked(true);
-    let undo = await doCb();
-
-    setUndoStack([[doCb, undo], ...undoStack]);
-    if (!preserveRedo) {
-      setRedoStack([]);
-    }
-    setLocked(false);
-  };
-
-  const undo = async () => {
-    if (locked) {
-      throw new Error("undo invoked when existing operation in progress");
-    }
-
-    if (undoStack.length === 0) {
-      throw new Error("undo invoked with no operations to undo");
-    }
-
-    setLocked(true);
-    let [doCb, undoCb] = undoStack[0];
-    setUndoStack(undoStack.slice(1));
-    setRedoStack([doCb, ...redoStack]);
-
-    await undoCb();
-
-    setLocked(false);
-  };
-
-  const redo = async () => {
-    if (locked) {
-      throw new Error("redo invoked when existing operation in progress");
-    }
-
-    if (redoStack.length === 0) {
-      throw new Error("redo invoked with no operations to redo");
-    }
-
-    let doCb = redoStack[0];
-
-    setRedoStack(redoStack.slice(1));
-
-    return await doIt(doCb, true);
-  };
-
-  const reset = () => {
-    setRedoStack([]);
-    setUndoStack([]);
-  };
-
-  return [doIt, undo, redo, canUndo, canRedo, reset];
+interface Entry {
+  doCb: DoCallback;
+  undoCb: UndoCallback;
 }
 
-export const UndoRedoContext = createContext<
-  ((dc: DoCallback) => Promise<void>) | null
->(null);
+export interface UndoRedo {
+  // Run an action and record it when it succeeds. Failures go to onError, and the result tells which happened
+  doIt: (doCb: DoCallback) => Promise<boolean>;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  canUndo: boolean;
+  canRedo: boolean;
+  // Forget the history. An action that is still running is not recorded either
+  reset: () => void;
+  // Wait until every action started so far, and those started meanwhile, have finished
+  idle: () => Promise<void>;
+}
+
+export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
+  // Keep the lists in refs, so a queued action sees what the one before it left behind
+  const undoStack = useRef<Entry[]>([]);
+  const redoStack = useRef<DoCallback[]>([]);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const pending = useRef(0);
+  const generation = useRef(0);
+  const [status, setStatus] = useState({ canUndo: false, canRedo: false });
+
+  const updateStatus = useCallback(() => {
+    const free = pending.current === 0;
+    setStatus({
+      canUndo: free && undoStack.current.length > 0,
+      canRedo: free && redoStack.current.length > 0,
+    });
+  }, []);
+
+  // Run one action at a time. It returns how to record itself, and nothing is recorded when it fails
+  const enqueue = useCallback(
+    (action: () => Promise<() => void>): Promise<boolean> => {
+      pending.current++;
+      updateStatus();
+
+      const result = queue.current.then(async () => {
+        const startedIn = generation.current;
+
+        try {
+          const record = await action();
+
+          if (startedIn === generation.current) {
+            record();
+          }
+
+          return true;
+        } catch (e) {
+          onError(e);
+          return false;
+        } finally {
+          pending.current--;
+          updateStatus();
+        }
+      });
+
+      queue.current = result;
+      return result;
+    },
+    [onError, updateStatus]
+  );
+
+  const doIt = useCallback(
+    (doCb: DoCallback) =>
+      enqueue(async () => {
+        const undoCb = await doCb();
+
+        return () => {
+          undoStack.current = [{ doCb, undoCb }, ...undoStack.current];
+          redoStack.current = [];
+        };
+      }),
+    [enqueue]
+  );
+
+  const undo = useCallback(async () => {
+    await enqueue(async () => {
+      if (undoStack.current.length === 0) {
+        return () => {};
+      }
+
+      const [{ doCb, undoCb }, ...rest] = undoStack.current;
+      await undoCb();
+
+      return () => {
+        undoStack.current = rest;
+        redoStack.current = [doCb, ...redoStack.current];
+      };
+    });
+  }, [enqueue]);
+
+  const redo = useCallback(async () => {
+    await enqueue(async () => {
+      if (redoStack.current.length === 0) {
+        return () => {};
+      }
+
+      const [doCb, ...rest] = redoStack.current;
+      const undoCb = await doCb();
+
+      return () => {
+        redoStack.current = rest;
+        undoStack.current = [{ doCb, undoCb }, ...undoStack.current];
+      };
+    });
+  }, [enqueue]);
+
+  const reset = useCallback(() => {
+    generation.current++;
+    undoStack.current = [];
+    redoStack.current = [];
+    updateStatus();
+  }, [updateStatus]);
+
+  const idle = useCallback(async () => {
+    while (pending.current > 0) {
+      await queue.current;
+    }
+  }, []);
+
+  return useMemo(
+    () => ({ doIt, undo, redo, reset, idle, ...status }),
+    [doIt, undo, redo, reset, idle, status]
+  );
+}
+
+export const UndoRedoContext = createContext<UndoRedo["doIt"] | null>(null);

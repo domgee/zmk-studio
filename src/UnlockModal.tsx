@@ -7,6 +7,7 @@ import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import { ConnectionContext } from "./rpc/ConnectionContext";
 import { useModalRef } from "./misc/useModalRef";
 import { GenericModal } from "./GenericModal";
+import { NoticeList } from "./misc/Notices";
 import { ExternalLink } from "./misc/ExternalLink";
 
 export type TransportFactory = {
@@ -34,6 +35,7 @@ export const UnlockModal = ({}: UnlockModalProps) => {
   return (
     <GenericModal ref={dialog}>
       <h1 className="text-xl">Unlock To Continue</h1>
+      <NoticeList className="my-2" />
       <p>
         For security reasons, your keyboard requires unlocking before using ZMK
         Studio.

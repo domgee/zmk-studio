@@ -6,6 +6,7 @@ import { Bluetooth, RefreshCw } from "lucide-react";
 import { Key, ListBox, ListBoxItem, Selection } from "react-aria-components";
 import { useModalRef } from "./misc/useModalRef";
 import { GenericModal } from "./GenericModal";
+import { NoticeList, useNotices } from "./misc/Notices";
 
 export type TransportFactory = {
   label: string;
@@ -19,14 +20,15 @@ export type TransportFactory = {
 export interface ConnectModalProps {
   open?: boolean;
   transports: TransportFactory[];
-  onTransportCreated: (t: RpcTransport) => void;
+  onTransportCreated: (t: RpcTransport, isWireless: boolean) => void;
 }
 
 function deviceList(
   open: boolean,
   transports: TransportFactory[],
-  onTransportCreated: (t: RpcTransport) => void
+  onTransportCreated: (t: RpcTransport, isWireless: boolean) => void
 ) {
+  const { report } = useNotices();
   const [devices, setDevices] = useState<
     Array<[TransportFactory, AvailableDevice]>
   >([]);
@@ -37,7 +39,15 @@ function deviceList(
     setRefreshing(true);
     let entries: Array<[TransportFactory, AvailableDevice]> = [];
     for (const t of transports) {
-      const devices = await t.pick_and_connect.list();
+      let devices: AvailableDevice[];
+      try {
+        devices = await t.pick_and_connect.list();
+      } catch (e) {
+        // Keep the devices of the other transports
+        report(e);
+        continue;
+      }
+
       entries.push(
         ...devices.map<[TransportFactory, AvailableDevice]>((d) => {
           return [t, d];
@@ -53,7 +63,9 @@ function deviceList(
     setSelectedDev(new Set());
     setDevices([]);
 
-    LoadEm();
+    if (open) {
+      LoadEm();
+    }
   }, [transports, open, setDevices]);
 
   const onRefresh = useCallback(() => {
@@ -72,11 +84,11 @@ function deviceList(
       if (dev) {
         dev[0]
           .pick_and_connect.connect(dev[1])
-          .then(onTransportCreated)
-          .catch((e) => alert(e));
+          .then((t) => onTransportCreated(t, !!dev[0].isWireless))
+          .catch(report);
       }
     },
-    [devices, onTransportCreated]
+    [devices, onTransportCreated, report]
   );
 
   return (
@@ -130,6 +142,7 @@ export const ConnectModal = ({
   return (
     <GenericModal ref={dialog} className="max-w-xl">
       <h1 className="text-xl">Welcome to ZMK Studio</h1>
+      <NoticeList className="my-2" />
       {deviceList(open || false, transports, onTransportCreated)}
     </GenericModal>
   );
