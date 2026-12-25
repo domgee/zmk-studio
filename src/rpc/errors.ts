@@ -5,7 +5,10 @@ import {
   RpcTimeoutError,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import { SaveChangesErrorCode } from "@zmkfirmware/zmk-studio-ts-client/keymap";
-import { StorageState } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import {
+  type Info,
+  StorageState,
+} from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 export const LOST_CONNECTION_TEXT =
   "The connection to the keyboard was lost. Unsaved changes stay active on the keyboard until it loses power or restarts. Connect again to save or discard them.";
@@ -98,13 +101,45 @@ const STORAGE_REASONS: Partial<Record<StorageState, string>> = {
     "its factory reset marker could not be read or written",
 };
 
+// The firmware can know states that this app does not
+const storageProblem = (state: StorageState) =>
+  `The keyboard's settings storage cannot be used (${
+    STORAGE_REASONS[state] ?? "the reason is unknown"
+  }).`;
+
+// Name the reset last, since it is the only step that deletes something
+const storageAdvice = (state: StorageState) =>
+  state === StorageState.STORAGE_NEWER_FORMAT
+    ? "Install the newer firmware again to use the saved settings. Restore Stock Settings clears the storage instead."
+    : "Restart the keyboard first. If that does not help, Restore Stock Settings clears the storage.";
+
+export function storageWarningText({
+  storageState,
+  unsaved,
+}: Pick<Info, "storageState" | "unsaved">): string {
+  const sentences = [
+    storageProblem(storageState),
+    // Unsaved changes are still in use, for example when the storage failed during a save
+    unsaved
+      ? "The keyboard keeps its current settings until it restarts."
+      : "The saved settings could not be read, so the keyboard uses its built-in keymap.",
+    "Changes cannot be saved.",
+  ];
+
+  // A restore that was cut off leaves this state too, and that one may have deleted them
+  if (storageState !== StorageState.STORAGE_MARKER_UNREADABLE) {
+    sentences.push("Your saved settings were not deleted.");
+  }
+
+  return [...sentences, storageAdvice(storageState)].join(" ");
+}
+
 export function saveErrorText(
   code: SaveChangesErrorCode | undefined,
   storageState?: StorageState
 ): string {
-  const reason = storageState && STORAGE_REASONS[storageState];
-  if (reason) {
-    return `The keyboard's settings storage cannot be used (${reason}). Nothing was saved. Restore Stock Settings repairs it and removes all saved settings.`;
+  if (storageState) {
+    return `${storageProblem(storageState)} Nothing was saved. ${storageAdvice(storageState)}`;
   }
 
   if (code === SaveChangesErrorCode.SAVE_CHANGES_ERR_NO_SPACE) {

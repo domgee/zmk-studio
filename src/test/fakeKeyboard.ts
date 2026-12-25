@@ -112,6 +112,7 @@ export class FakeKeyboard {
   private queue: Promise<unknown> = Promise.resolve();
   private gates: [(req: FakeRequest) => boolean, Promise<void>][] = [];
   saveError: SaveChangesErrorCode | undefined;
+  resetFails = false;
   combos = new Map<number, Combo>();
   // Outputs this firmware lacks, remembered per slot since the combos were loaded
   private missingOutputs = new Map<number, BehaviorBinding>();
@@ -191,8 +192,11 @@ export class FakeKeyboard {
     }
 
     if (core?.resetSettings) {
-      this.unsaved = false;
-      return answer({ core: { resetSettings: true } });
+      if (!this.resetFails) {
+        this.unsaved = false;
+      }
+
+      return answer({ core: { resetSettings: !this.resetFails } });
     }
 
     if (core?.getDeviceInfo) {

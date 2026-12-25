@@ -2,6 +2,7 @@ import { AppHeader } from "./AppHeader";
 
 import {
   create_rpc_connection,
+  type RequestResponse,
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import { call_rpc, mark_closed, on_unusable } from "./rpc/logging";
@@ -35,7 +36,9 @@ import { SectionTabs, type Section } from "./SectionTabs";
 import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
+import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { RestartDialog } from "./device/RestartDialog";
+import { StorageWarning } from "./device/StorageWarning";
 import { restartHalf, SETTINGS_HALF_ID } from "./device/restartHalf";
 import { readUnsavedChanges } from "./guard/readUnsavedChanges";
 import { UnsavedChangesDialog } from "./guard/UnsavedChangesDialog";
@@ -256,6 +259,16 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const [showAbout, setShowAbout] = useState(false);
   const [showLicenseNotice, setShowLicenseNotice] = useState(false);
 
+  // Read the info again after a request that can change the state of the storage
+  const readInfoAgain = useCallback(async () => {
+    try {
+      return await refreshInfo();
+    } catch (e) {
+      report(e);
+      return null;
+    }
+  }, [refreshInfo, report]);
+
   const save = useCallback(async () => {
     await idle();
 
@@ -263,13 +276,14 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       return;
     }
 
-    const resp = await call_rpc(conn.conn, { keymap: { saveChanges: true } });
-
-    // Read the info after a failed save too, since it names the state of the storage
-    const info = await refreshInfo().catch((e) => {
-      report(e);
-      return null;
-    });
+    let resp: RequestResponse;
+    let info: Info | null;
+    try {
+      resp = await call_rpc(conn.conn, { keymap: { saveChanges: true } });
+    } finally {
+      // A failed save can leave the storage unusable
+      info = await readInfoAgain();
+    }
 
     if (!resp.keymap?.saveChanges?.ok) {
       throw new UserError(
@@ -278,7 +292,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     }
 
     markSaved();
-  }, [conn, idle, refreshInfo, markSaved, report]);
+  }, [conn, idle, readInfoAgain, markSaved]);
 
   const discard = useCallback(async () => {
     await idle();
@@ -306,15 +320,24 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       return;
     }
 
-    const resp = await call_rpc(conn.conn, { core: { resetSettings: true } });
+    let resp: RequestResponse;
+    try {
+      resp = await call_rpc(conn.conn, { core: { resetSettings: true } });
+    } catch (e) {
+      await readInfoAgain();
+      throw e;
+    }
+
+    // Read everything again after a failure too, since the keyboard can have restored a part
+    reset();
+    reload();
+
     if (!resp.core?.resetSettings) {
       throw new UserError("The keyboard could not restore its stock settings.");
     }
 
     markSaved();
-    reset();
-    reload();
-  }, [conn, idle, markSaved, reset, reload]);
+  }, [conn, idle, readInfoAgain, markSaved, reset, reload]);
 
   // Refuse edits until the request is answered, since a later one would be saved or lost with it unseen
   const runExclusive = async (request: () => Promise<void>) => {
@@ -442,11 +465,14 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           onRestart={({ id }) => setRestartHalfId(id)}
           onMenuOpened={() => refreshInfo().catch(report)}
         />
-        <SectionTabs
-          settingsInfo={settingsInfo}
-          selected={section}
-          onSelected={setSection}
-        />
+        <div>
+          <SectionTabs
+            settingsInfo={settingsInfo}
+            selected={section}
+            onSelected={setSection}
+          />
+          <StorageWarning settingsInfo={settingsInfo} />
+        </div>
         <div
           className={`grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] min-w-0 min-h-0 ${
             undoRedo.held ? "opacity-50" : ""

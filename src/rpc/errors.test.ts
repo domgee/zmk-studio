@@ -54,7 +54,6 @@ describe("saveErrorText", () => {
 
   it.each([
     [StorageState.STORAGE_MOUNT_FAILED, "it could not be opened"],
-    [StorageState.STORAGE_NEWER_FORMAT, "it was written by a newer firmware"],
     [StorageState.STORAGE_CORRUPT, "it is damaged"],
     [
       StorageState.STORAGE_MARKER_UNREADABLE,
@@ -64,7 +63,18 @@ describe("saveErrorText", () => {
     expect(
       saveErrorText(SaveChangesErrorCode.SAVE_CHANGES_ERR_GENERIC, state)
     ).toBe(
-      `The keyboard's settings storage cannot be used (${reason}). Nothing was saved. Restore Stock Settings repairs it and removes all saved settings.`
+      `The keyboard's settings storage cannot be used (${reason}). Nothing was saved. Restart the keyboard first. If that does not help, Restore Stock Settings clears the storage.`
+    );
+  });
+
+  it("asks for the newer firmware when that one wrote the settings", () => {
+    expect(
+      saveErrorText(
+        SaveChangesErrorCode.SAVE_CHANGES_ERR_GENERIC,
+        StorageState.STORAGE_NEWER_FORMAT
+      )
+    ).toBe(
+      "The keyboard's settings storage cannot be used (it was written by a newer firmware). Nothing was saved. Install the newer firmware again to use the saved settings. Restore Stock Settings clears the storage instead."
     );
   });
 });

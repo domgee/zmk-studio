@@ -95,6 +95,19 @@ const editFirstKey = async (behaviorId = UNLOCK) => {
 const firstKey = () => keyboard.stored[0].bindings[0].behaviorId;
 
 const openMenu = () => click("Keyboard");
+const restoreStockSettings = async () => {
+  await openMenu();
+  await step(() =>
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Restore Stock Settings" })
+    )
+  );
+  await step(() =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore Stock Settings" })
+    )
+  );
+};
 const dialogIsOpen = () => screen.queryByText("Unsaved changes") !== null;
 
 // Get the requests that change something, in the order they were sent
@@ -185,7 +198,8 @@ describe("App", () => {
     await click("Save");
 
     expect(dialogIsOpen()).toBe(true);
-    expect(screen.getByText(/it is damaged/)).toBeTruthy();
+    const dialog = screen.getByText("Unsaved changes").closest("dialog")!;
+    expect(within(dialog).getByText(/it is damaged/)).toBeTruthy();
     expect(transportAbort.signal.aborted).toBe(false);
   });
 
@@ -315,22 +329,128 @@ describe("App", () => {
       await openApp();
       const answer = keyboard.delay((r) => !!r.core?.resetSettings);
 
-      await openMenu();
-      await step(() =>
-        fireEvent.click(
-          screen.getByRole("menuitem", { name: "Restore Stock Settings" })
-        )
-      );
-      await step(() =>
-        fireEvent.click(
-          screen.getByRole("button", { name: "Restore Stock Settings" })
-        )
-      );
+      await restoreStockSettings();
       await editFirstKey();
       await step(answer);
 
       expect(keyboard.requests.some((r) => r.core?.resetSettings)).toBe(true);
       expect(keyboard.edits()).toEqual([]);
+    });
+  });
+
+  describe("tells about the settings storage", () => {
+    const BUILT_IN = /could not be read, so the keyboard uses its built-in keymap/;
+    const CURRENT = /keeps its current settings until it restarts/;
+
+    const setState = (state: StorageState) =>
+      (keyboard.info!.storageState = state);
+    const save = () =>
+      step(() =>
+        fireEvent.click(screen.getByLabelText("Save").closest("button")!)
+      );
+    const infoReads = () =>
+      keyboard.requests.filter((r) => r.settings?.getInfo).length;
+
+    // Answer matching requests with an error, after the storage broke
+    const breakStorageDuring = (
+      matches: (req: Parameters<FakeKeyboard["call"]>[1]) => boolean
+    ) =>
+      mocks.call_rpc.mockImplementation((conn, req) => {
+        if (!matches(req)) {
+          return keyboard.call(conn, req);
+        }
+
+        setState(StorageState.STORAGE_CORRUPT);
+        return Promise.reject(new MetaError(ErrorConditions.GENERIC));
+      });
+
+    it("on connect, until the stock settings are restored", async () => {
+      await openApp(() => setState(StorageState.STORAGE_CORRUPT));
+      expect(screen.getByText(BUILT_IN)).toBeTruthy();
+
+      await editFirstKey();
+      expect(screen.getByText(BUILT_IN)).toBeTruthy();
+
+      setState(StorageState.STORAGE_READY);
+      await restoreStockSettings();
+      expect(screen.queryByText(/storage cannot be used/)).toBeNull();
+    });
+
+    it("after a save that is refused", async () => {
+      await openApp(() => (keyboard.unsaved = true));
+      expect(screen.queryByText(CURRENT)).toBeNull();
+
+      keyboard.saveError = SaveChangesErrorCode.SAVE_CHANGES_ERR_GENERIC;
+      setState(StorageState.STORAGE_CORRUPT);
+      await save();
+
+      expect(screen.getByText(CURRENT)).toBeTruthy();
+    });
+
+    it("after a save that ends in an error", async () => {
+      await openApp(() => (keyboard.unsaved = true));
+      breakStorageDuring((req) => !!req.keymap?.saveChanges);
+
+      await save();
+
+      expect(screen.getByText(CURRENT)).toBeTruthy();
+      expect(
+        screen.getAllByText("The keyboard could not carry out the request.")
+      ).not.toHaveLength(0);
+    });
+
+    it("after a restore that fails, and reads the keymap again", async () => {
+      await openApp();
+      keyboard.resetFails = true;
+      setState(StorageState.STORAGE_MARKER_UNREADABLE);
+
+      await restoreStockSettings();
+
+      expect(screen.getByText(/storage cannot be used/)).toBeTruthy();
+      expect(
+        screen.getAllByText("The keyboard could not restore its stock settings.")
+      ).not.toHaveLength(0);
+      expect(keyboard.requests.some((r) => r.keymap?.getKeymap)).toBe(true);
+    });
+
+    it("after a restore that ends in an error", async () => {
+      await openApp();
+      breakStorageDuring((req) => !!req.core?.resetSettings);
+
+      await restoreStockSettings();
+
+      expect(screen.getByText(/storage cannot be used/)).toBeTruthy();
+    });
+
+    it("without asking the keyboard again and again", async () => {
+      await openApp(() => setState(StorageState.STORAGE_CORRUPT));
+
+      vi.useFakeTimers();
+      try {
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(infoReads()).toBe(0);
+    });
+
+    it("in lines that can be dismissed for a cut off save and unreadable settings", async () => {
+      await openApp(() => {
+        keyboard.info!.lastSaveInterrupted = true;
+        keyboard.info!.unreadableRecords = 2;
+      });
+
+      for (const text of [
+        "The last save was cut off, so check your latest changes.",
+        "Some saved layers or combos could not be read. They show their built-in version.",
+      ]) {
+        // The closed unlock dialog lists the notices too
+        const line = screen.getAllByText(text)[0].closest("li")!;
+        await step(() => fireEvent.click(within(line).getByLabelText("Dismiss")));
+        expect(screen.queryByText(text)).toBeNull();
+      }
+      expect(screen.queryByText(/storage cannot be used/)).toBeNull();
     });
   });
 
@@ -392,6 +512,20 @@ describe("App", () => {
       expect(
         screen.getByLabelText("Undo").closest("button")!.disabled
       ).toBe(true);
+    });
+
+    it("drops an unfinished new combo with a discard", async () => {
+      keyboard.unsaved = true;
+      await openCombos();
+      await click("Add combo");
+      expect(screen.getByRole("region", { name: /^New combo/ })).toBeTruthy();
+
+      await step(() =>
+        fireEvent.click(screen.getByLabelText("Discard").closest("button")!)
+      );
+
+      expect(commands()).toEqual(["discard"]);
+      expect(screen.getByText("Select a combo or add one.")).toBeTruthy();
     });
 
     it("undoes an edit of a combo while the keys are shown", async () => {

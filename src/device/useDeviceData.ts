@@ -204,13 +204,13 @@ function useSettingsInfo() {
 
         if (info.lastSaveInterrupted) {
           notify(
-            "The last save did not finish. The keyboard uses the settings from before it."
+            "The last save was cut off, so check your latest changes."
           );
         }
 
         if (info.unreadableRecords > 0) {
           notify(
-            `${info.unreadableRecords} saved settings could not be read by this firmware. They are kept unchanged until you edit them.`
+            "Some saved layers or combos could not be read. They show their built-in version."
           );
         }
       }
