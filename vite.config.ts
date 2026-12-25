@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 import react from "@vitejs/plugin-react-swc";
 
 // https://vitejs.dev/config/
@@ -9,6 +10,13 @@ export default defineConfig({
   // Tauri expects a fixed port, fail if that port is not available
   server: {
     strictPort: true,
+    fs: {
+      // Serve the ts-client from its sibling checkout, since npm links the file dependency to a folder outside this project
+      allow: [
+        searchForWorkspaceRoot(process.cwd()),
+        fileURLToPath(new URL("../zmk-studio-ts-client", import.meta.url)),
+      ],
+    },
   },
   // to access the Tauri environment variables set by the CLI with information about the current target
   envPrefix: [
