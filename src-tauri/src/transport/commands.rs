@@ -53,7 +53,7 @@ impl ActiveConnection {
         WriteHandle { id, recv, closed }
     }
 
-    /// End the connection with this id. Get false when it was closed or replaced before, so a late task does not end a newer connection
+    /// End the connection with this id. Get false when it was closed or replaced before, so a late close does not end a newer connection
     pub async fn end(&self, id: u64) -> bool {
         let mut slot = self.slot.lock().await;
 
@@ -63,10 +63,6 @@ impl ActiveConnection {
         } else {
             false
         }
-    }
-
-    pub async fn close(&self) {
-        self.slot.lock().await.current = None;
     }
 
     pub async fn send(&self, data: Vec<u8>) -> Result<(), String> {
@@ -103,8 +99,8 @@ pub async fn transport_send_data(
 }
 
 #[command]
-pub async fn transport_close(state: State<'_, ActiveConnection>) -> Result<(), ()> {
-    state.close().await;
+pub async fn transport_close(id: u64, state: State<'_, ActiveConnection>) -> Result<(), ()> {
+    state.end(id).await;
 
     Ok(())
 }
@@ -147,7 +143,7 @@ mod tests {
             let mut handle = connection.open().await;
             assert!((&mut handle.closed).now_or_never().is_none());
 
-            connection.close().await;
+            assert!(connection.end(handle.id).await);
 
             assert!((&mut handle.closed).now_or_never().is_some());
             assert!(!connection.end(handle.id).await);

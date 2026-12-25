@@ -9,9 +9,7 @@ export async function list_devices(): Promise<Array<AvailableDevice>> {
 }
 
 export async function connect(dev: AvailableDevice): Promise<RpcTransport> {
-  if (!(await invoke("serial_connect", dev))) {
-    throw new Error("Failed to connect");
-  }
+  const id = await invoke<number>("serial_connect", dev);
 
-  return await create_transport(dev.label);
+  return await create_transport(id, dev.label);
 }

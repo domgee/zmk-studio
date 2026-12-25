@@ -3,8 +3,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type { RpcTransport } from "@zmkfirmware/zmk-studio-ts-client/transport/index";
 
-// Wrap the active connection of the Rust side in the streams of the ts-client
-export async function create_transport(label: string): Promise<RpcTransport> {
+// Wrap the connection the Rust side opened with this id in the streams of the ts-client
+export async function create_transport(
+  id: number,
+  label: string
+): Promise<RpcTransport> {
   const abortController = new AbortController();
 
   const writable = new WritableStream<Uint8Array>({
@@ -64,7 +67,7 @@ export async function create_transport(label: string): Promise<RpcTransport> {
     "abort",
     () => {
       close();
-      invoke("transport_close").catch((e) =>
+      invoke("transport_close", { id }).catch((e) =>
         console.warn("Failed to close the transport", e)
       );
     },

@@ -19,7 +19,7 @@ import { connect } from "./ble";
 describe("the Tauri BLE transport", () => {
   beforeEach(() => {
     invoke.mockReset();
-    invoke.mockResolvedValue(true);
+    invoke.mockResolvedValue(7);
 
     for (const name of Object.keys(listeners)) {
       delete listeners[name];
@@ -66,7 +66,7 @@ describe("the Tauri BLE transport", () => {
     transport.abortController.abort();
 
     expect((await read).done).toBe(true);
-    expect(invoke).toHaveBeenLastCalledWith("transport_close");
+    expect(invoke).toHaveBeenLastCalledWith("transport_close", { id: 7 });
     expect(listeners).toEqual({});
   });
 

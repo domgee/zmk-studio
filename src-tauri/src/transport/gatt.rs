@@ -42,7 +42,7 @@ pub async fn gatt_connect(
     id: String,
     app_handle: AppHandle,
     state: State<'_, super::commands::ActiveConnection>,
-) -> Result<bool, String> {
+) -> Result<u64, String> {
     let adapter = Adapter::default().await.ok_or("Failed to access the BT adapter".to_string())?;
 
     adapter.wait_available().await.map_err(|e| format!("Failed to wait for the BT adapter access: {}", e.message()))?;
@@ -146,7 +146,7 @@ pub async fn gatt_connect(
                 super::commands::end_connection(&app_handle, id).await;
             });
 
-            Ok(true)
+            Ok(id)
         } else {
             Err("Failed to connect: Unable to locate the required studio GATT characteristic".to_string())
         }
