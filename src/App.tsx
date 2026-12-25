@@ -219,7 +219,7 @@ function Studio() {
   return (
     <ConnectionContext.Provider value={conn}>
       <LockStateContext.Provider value={lockState}>
-        <UndoRedoContext.Provider value={undoRedo.doIt}>
+        <UndoRedoContext.Provider value={undoRedo}>
           <DeviceProvider>
             <Workspace connection={connection} undoRedo={undoRedo} />
           </DeviceProvider>

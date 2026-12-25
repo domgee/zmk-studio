@@ -172,6 +172,7 @@ export const LayerPicker = ({
         {onRemoveClicked && (
           <button
             type="button"
+            aria-label="Remove layer"
             className="hover:text-primary-content hover:bg-primary rounded-sm"
             disabled={!canRemove}
             onClick={onRemoveClicked}
@@ -182,6 +183,7 @@ export const LayerPicker = ({
         {onAddClicked && (
           <button
             type="button"
+            aria-label="Add layer"
             disabled={!canAdd}
             className="hover:text-primary-content ml-1 hover:bg-primary rounded-sm disabled:text-gray-500 disabled:hover:bg-base-300 disabled:cursor-not-allowed"
             onClick={onAddClicked}

@@ -17,10 +17,12 @@ import { ConnectionContext } from "../rpc/ConnectionContext";
 import {
   ConnectionClosedError,
   LAYER_REFUSED_TEXT,
+  LAYER_REUSED_TEXT,
   UserError,
 } from "../rpc/errors";
 import { UndoRedoContext } from "../undoRedo";
 import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
+import { useNotices } from "../misc/Notices";
 import { useDevice } from "../device/DeviceContext";
 import { produce } from "immer";
 import { deserializeLayoutZoom, LayoutZoom } from "./PhysicalLayout";
@@ -59,6 +61,7 @@ export default function Keyboard() {
 
   const conn = useContext(ConnectionContext);
   const undoRedo = useContext(UndoRedoContext);
+  const { notify } = useNotices();
 
   useEffect(() => {
     setSelectedKeyPosition(undefined);
@@ -101,7 +104,7 @@ export default function Keyboard() {
         return;
       }
 
-      undoRedo?.(async () => {
+      undoRedo?.doIt(async () => {
         await select(i);
         return () => select(oldLayout);
       });
@@ -144,7 +147,7 @@ export default function Keyboard() {
         });
       }
 
-      const done = await undoRedo?.(async () => {
+      const done = await undoRedo?.doIt(async () => {
         // Read the old value here, since an edit queued before this one may have changed it
         const oldBinding = findLayer(getKeymap(), layerId).bindings[
           keyPosition
@@ -192,7 +195,7 @@ export default function Keyboard() {
         setSelectedLayerIndex(destIndex);
       }
 
-      undoRedo?.(async () => {
+      undoRedo?.doIt(async () => {
         await doMove(start, end);
         return () => doMove(end, start);
       });
@@ -258,14 +261,28 @@ export default function Keyboard() {
   );
 
   const addLayer = useCallback(() => {
-    undoRedo?.(async () => {
-      const { layerId } = await doAddLayer();
+    let added: { layerId: number; index: number } | undefined;
 
+    undoRedo?.doIt(async () => {
+      if (added) {
+        // Redo with the same id, since the redo steps after this one refer to it and a new add can get another one
+        await doRestoreLayer(added.layerId, added.index);
+      } else {
+        added = await doAddLayer();
+
+        // The new layer took the place of a removed one, so that removal cannot be undone anymore
+        if (undoRedo.removedLayerIds().includes(added.layerId)) {
+          undoRedo.reset();
+          notify(LAYER_REUSED_TEXT);
+        }
+      }
+
+      const { layerId } = added;
       return async () => {
         await doRemoveLayer(layerId);
       };
     });
-  }, [undoRedo, doAddLayer, doRemoveLayer]);
+  }, [undoRedo, doAddLayer, doRemoveLayer, doRestoreLayer, notify]);
 
   const removeLayer = useCallback(() => {
     const layerId = keymap?.layers[selectedLayerIndex]?.id;
@@ -273,10 +290,10 @@ export default function Keyboard() {
       return;
     }
 
-    undoRedo?.(async () => {
+    undoRedo?.doIt(async () => {
       const index = await doRemoveLayer(layerId);
       return () => doRestoreLayer(layerId, index);
-    });
+    }, layerId);
   }, [undoRedo, keymap, selectedLayerIndex, doRemoveLayer, doRestoreLayer]);
 
   const changeLayerName = useCallback(
@@ -295,7 +312,7 @@ export default function Keyboard() {
         });
       }
 
-      undoRedo?.(async () => {
+      undoRedo?.doIt(async () => {
         // The picker shows a number for a layer without a name, so take the old name from the keymap
         const oldName = findLayer(getKeymap(), layerId).name;
 

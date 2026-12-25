@@ -4,20 +4,27 @@ export type UndoCallback = () => Promise<void>;
 
 export type DoCallback = () => Promise<UndoCallback>;
 
-interface Entry {
+interface Action {
   doCb: DoCallback;
+  // Set for the removal of a layer, whose undo needs the keyboard to still hold the layer
+  removedLayerId?: number;
+}
+
+interface Entry extends Action {
   undoCb: UndoCallback;
 }
 
 export interface UndoRedo {
   // Run an action and record it when it succeeds. Failures go to onError, and the result tells which happened
-  doIt: (doCb: DoCallback) => Promise<boolean>;
+  doIt: (doCb: DoCallback, removedLayerId?: number) => Promise<boolean>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   canUndo: boolean;
   canRedo: boolean;
   // Forget the history. An action that is still running is not recorded either
   reset: () => void;
+  // Get the layers whose removal can still be undone
+  removedLayerIds: () => number[];
   // Wait until every action started so far, and those started meanwhile, have finished
   idle: () => Promise<void>;
 }
@@ -25,7 +32,7 @@ export interface UndoRedo {
 export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   // Keep the lists in refs, so a queued action sees what the one before it left behind
   const undoStack = useRef<Entry[]>([]);
-  const redoStack = useRef<DoCallback[]>([]);
+  const redoStack = useRef<Action[]>([]);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const pending = useRef(0);
   const generation = useRef(0);
@@ -72,12 +79,15 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   );
 
   const doIt = useCallback(
-    (doCb: DoCallback) =>
+    (doCb: DoCallback, removedLayerId?: number) =>
       enqueue(async () => {
         const undoCb = await doCb();
 
         return () => {
-          undoStack.current = [{ doCb, undoCb }, ...undoStack.current];
+          undoStack.current = [
+            { doCb, undoCb, removedLayerId },
+            ...undoStack.current,
+          ];
           redoStack.current = [];
         };
       }),
@@ -90,12 +100,12 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
         return () => {};
       }
 
-      const [{ doCb, undoCb }, ...rest] = undoStack.current;
+      const [{ undoCb, ...action }, ...rest] = undoStack.current;
       await undoCb();
 
       return () => {
         undoStack.current = rest;
-        redoStack.current = [doCb, ...redoStack.current];
+        redoStack.current = [action, ...redoStack.current];
       };
     });
   }, [enqueue]);
@@ -106,12 +116,12 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
         return () => {};
       }
 
-      const [doCb, ...rest] = redoStack.current;
-      const undoCb = await doCb();
+      const [action, ...rest] = redoStack.current;
+      const undoCb = await action.doCb();
 
       return () => {
         redoStack.current = rest;
-        undoStack.current = [{ doCb, undoCb }, ...undoStack.current];
+        undoStack.current = [{ ...action, undoCb }, ...undoStack.current];
       };
     });
   }, [enqueue]);
@@ -123,6 +133,11 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
     updateStatus();
   }, [updateStatus]);
 
+  const removedLayerIds = useCallback(
+    () => undoStack.current.flatMap((e) => e.removedLayerId ?? []),
+    []
+  );
+
   const idle = useCallback(async () => {
     while (pending.current > 0) {
       await queue.current;
@@ -130,9 +145,12 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   }, []);
 
   return useMemo(
-    () => ({ doIt, undo, redo, reset, idle, ...status }),
-    [doIt, undo, redo, reset, idle, status]
+    () => ({ doIt, undo, redo, reset, removedLayerIds, idle, ...status }),
+    [doIt, undo, redo, reset, removedLayerIds, idle, status]
   );
 }
 
-export const UndoRedoContext = createContext<UndoRedo["doIt"] | null>(null);
+export const UndoRedoContext = createContext<Pick<
+  UndoRedo,
+  "doIt" | "reset" | "removedLayerIds"
+> | null>(null);

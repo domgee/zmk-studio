@@ -103,6 +103,7 @@ export const BehaviorBindingPicker = ({
       <div>
         <label>Behavior: </label>
         <select
+          aria-label="Behavior"
           value={behaviorId}
           className="h-8 rounded"
           onChange={(e) => {

@@ -11,6 +11,9 @@ if (typeof window !== "undefined") {
   HTMLDialogElement.prototype.close = function () {
     this.open = false;
   };
+  vi.stubGlobal("CSS", {
+    escape: (s: string) => s.replace(/[^\w-]/g, "\\$&"),
+  });
   window.ResizeObserver = class {
     observe = vi.fn();
     unobserve = vi.fn();
