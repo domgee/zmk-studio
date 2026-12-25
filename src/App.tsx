@@ -15,7 +15,8 @@ import {
 
 import type { Notification } from "@zmkfirmware/zmk-studio-ts-client/studio";
 import { ConnectionState, ConnectionContext } from "./rpc/ConnectionContext";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ConnectModal, TransportFactory } from "./ConnectModal";
 
 import type { RpcTransport } from "@zmkfirmware/zmk-studio-ts-client/transport/index";
@@ -33,6 +34,10 @@ import { SectionTabs, type Section } from "./SectionTabs";
 import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
+import { readUnsavedChanges } from "./guard/readUnsavedChanges";
+import { UnsavedChangesDialog } from "./guard/UnsavedChangesDialog";
+import type { GuardAction } from "./guard/unsavedGuard";
+import { useUnsavedGuard } from "./guard/useUnsavedGuard";
 import { LockStateContext } from "./rpc/LockStateContext";
 import { UnlockModal } from "./UnlockModal";
 import { AppFooter } from "./AppFooter";
@@ -238,6 +243,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const { conn, deviceName, connect, disconnect, reload } = connection;
   const { reset, idle } = undoRedo;
   const { report } = useNotices();
+  const lockState = useContext(LockStateContext);
   const { settingsInfo, refreshInfo, unsaved } = useDevice();
   const [section, setSection] = useState<Section>("keys");
   const [showAbout, setShowAbout] = useState(false);
@@ -299,9 +305,44 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     reload();
   }, [conn, idle, reset, reload]);
 
+  const proceed = (action: GuardAction) => {
+    switch (action.kind) {
+      case "close":
+      case "quit":
+        getCurrentWindow().destroy().catch(report);
+        break;
+      case "disconnect":
+        disconnect();
+        break;
+    }
+  };
+
+  const { guard, state: guardState } = useUnsavedGuard(
+    {
+      idle,
+      hasUnsavedChanges: async () =>
+        !!conn.conn && (await readUnsavedChanges(conn.conn, unsaved)),
+      save,
+      discard,
+      proceed,
+      report,
+    },
+    !!conn.conn
+  );
+
   return (
     <>
-      <UnlockModal />
+      <UnlockModal
+        suspended={
+          guardState.phase === "asking" || guardState.phase === "working"
+        }
+      />
+      <UnsavedChangesDialog
+        state={guardState}
+        locked={lockState !== LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED}
+        settingsHalfName={settingsInfo?.halves.find((h) => h.id === 0)?.name}
+        onChoice={guard.choose}
+      />
       <ConnectModal
         open={!conn.conn}
         transports={TRANSPORTS}
@@ -323,7 +364,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           onRedo={undoRedo.redo}
           onSave={() => save().catch(report)}
           onDiscard={() => discard().catch(report)}
-          onDisconnect={disconnect}
+          onDisconnect={() => guard.request({ kind: "disconnect" })}
           onResetSettings={() => resetSettings().catch(report)}
         />
         <SectionTabs

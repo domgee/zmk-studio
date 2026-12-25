@@ -19,16 +19,21 @@ export type TransportFactory = {
   };
 };
 
-export interface UnlockModalProps {}
+export interface UnlockModalProps {
+  // Stay closed while a dialog is open that also works on a locked keyboard
+  suspended?: boolean;
+}
 
-export const UnlockModal = ({}: UnlockModalProps) => {
+export const UnlockModal = ({ suspended }: UnlockModalProps) => {
   let conn = useContext(ConnectionContext);
   let lockState = useContext(LockStateContext);
 
   let open = useMemo(
     () =>
-      !!conn.conn && lockState != LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED,
-    [conn, lockState]
+      !suspended &&
+      !!conn.conn &&
+      lockState != LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED,
+    [conn, lockState, suspended]
   );
   const dialog = useModalRef(open, false, false);
 
