@@ -9,6 +9,7 @@ import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type {
   BehaviorBinding,
   Layer,
+  SaveChangesErrorCode,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
@@ -32,13 +33,23 @@ const plainKeys = (): BehaviorBinding[] =>
 
 // Answer requests like the firmware does. Layers keep their content while they are removed
 export class FakeKeyboard {
-  readonly conn = {} as RpcConnection;
+  // Close this controller to lose the connection
+  notifications!: ReadableStreamDefaultController;
+  readonly conn = {
+    notification_readable: new ReadableStream({
+      start: (c) => {
+        this.notifications = c;
+      },
+    }),
+  } as RpcConnection;
   readonly requests: Omit<Request, "requestId">[] = [];
   readonly behaviors = [
     describeBehavior(PLAIN, "Plain"),
     describeBehavior(UNLOCK, "Studio Unlock"),
   ];
   info: Info | null = null;
+  unsaved = false;
+  saveError: SaveChangesErrorCode | undefined;
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
   nextLayerId: number | undefined;
@@ -64,6 +75,14 @@ export class FakeKeyboard {
       ...resp,
     });
 
+    if (core?.getDeviceInfo) {
+      return answer({
+        core: {
+          getDeviceInfo: { name: "Keyboard", serialNumber: new Uint8Array() },
+        },
+      });
+    }
+
     if (core?.getLockState) {
       return answer({
         core: { getLockState: LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED },
@@ -75,7 +94,13 @@ export class FakeKeyboard {
         throw new MetaError(ErrorConditions.RPC_NOT_FOUND);
       }
 
-      return answer({ settings: { getInfo: this.info } });
+      if (settings.restart) {
+        return answer({ settings: { restart: 0 } });
+      }
+
+      return answer({
+        settings: { getInfo: { ...this.info, unsaved: this.unsaved } },
+      });
     }
 
     if (behaviors?.listAllBehaviors) {
@@ -129,7 +154,22 @@ export class FakeKeyboard {
     }
 
     if (keymap?.checkUnsavedChanges) {
-      return answer({ keymap: { checkUnsavedChanges: false } });
+      return answer({ keymap: { checkUnsavedChanges: this.unsaved } });
+    }
+
+    if (keymap?.saveChanges) {
+      const { saveError } = this;
+      this.unsaved = saveError !== undefined;
+      return answer({
+        keymap: {
+          saveChanges: saveError === undefined ? { ok: true } : { err: saveError },
+        },
+      });
+    }
+
+    if (keymap?.discardChanges) {
+      this.unsaved = false;
+      return answer({ keymap: { discardChanges: true } });
     }
 
     if (keymap?.setLayerBinding) {

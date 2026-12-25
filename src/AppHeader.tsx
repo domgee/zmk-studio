@@ -1,5 +1,6 @@
 import {
   Button,
+  Collection,
   Menu,
   MenuItem,
   MenuTrigger,
@@ -13,6 +14,7 @@ import { ConnectionContext } from "./rpc/ConnectionContext";
 import { ChevronDown, Undo2, Redo2, Save, Trash2 } from "lucide-react";
 import { Tooltip } from "./misc/Tooltip";
 import { GenericModal } from "./GenericModal";
+import type { Half } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 export interface AppHeaderProps {
   connectedDeviceLabel?: string;
@@ -23,6 +25,11 @@ export interface AppHeaderProps {
   onRedo?: () => Promise<void>;
   onResetSettings?: () => void | Promise<void>;
   onDisconnect?: () => void | Promise<void>;
+  // The parts of the keyboard that can restart to their bootloader
+  halves?: Half[];
+  onRestart?: (half: Half) => void;
+  // Called when the device menu opens, to refresh what it shows
+  onMenuOpened?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
 }
@@ -38,6 +45,9 @@ export const AppHeader = ({
   onDiscard,
   onDisconnect,
   onResetSettings,
+  halves = [],
+  onRestart,
+  onMenuOpened,
 }: AppHeaderProps) => {
   const [showSettingsReset, setShowSettingsReset] = useState(false);
 
@@ -88,7 +98,7 @@ export const AppHeader = ({
           </div>
         </div>
       </GenericModal>
-      <MenuTrigger>
+      <MenuTrigger onOpenChange={(open) => open && onMenuOpened?.()}>
         <Button
           className="text-center rac-disabled:opacity-0 hover:bg-base-300 transition-all duration-100 p-1 pl-2 rounded-lg"
           isDisabled={!connectedDeviceLabel}
@@ -110,6 +120,17 @@ export const AppHeader = ({
             >
               Restore Stock Settings
             </MenuItem>
+            <Collection items={halves}>
+              {(half) => (
+                <MenuItem
+                  className="px-2 py-1 hover:bg-base-200 rac-disabled:opacity-50"
+                  isDisabled={!half.connected || !half.canRestart}
+                  onAction={() => onRestart?.(half)}
+                >
+                  Restart {half.name} half to bootloader
+                </MenuItem>
+              )}
+            </Collection>
           </Menu>
         </Popover>
       </MenuTrigger>

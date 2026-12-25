@@ -34,6 +34,8 @@ import { SectionTabs, type Section } from "./SectionTabs";
 import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
+import { RestartDialog } from "./device/RestartDialog";
+import { restartHalf, SETTINGS_HALF_ID } from "./device/restartHalf";
 import { readUnsavedChanges } from "./guard/readUnsavedChanges";
 import { UnsavedChangesDialog } from "./guard/UnsavedChangesDialog";
 import type { GuardAction } from "./guard/unsavedGuard";
@@ -242,10 +244,13 @@ interface WorkspaceProps {
 function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const { conn, deviceName, connect, disconnect, reload } = connection;
   const { reset, idle } = undoRedo;
-  const { report } = useNotices();
+  const { notify, report } = useNotices();
   const lockState = useContext(LockStateContext);
   const { settingsInfo, refreshInfo, unsaved } = useDevice();
   const [section, setSection] = useState<Section>("keys");
+  const [restartHalfId, setRestartHalfId] = useState<number | undefined>(
+    undefined
+  );
   const [showAbout, setShowAbout] = useState(false);
   const [showLicenseNotice, setShowLicenseNotice] = useState(false);
 
@@ -305,6 +310,27 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     reload();
   }, [conn, idle, reset, reload]);
 
+  const findHalf = (id: number | undefined) =>
+    settingsInfo?.halves.find((h) => h.id === id);
+
+  const restart = async (id: number) => {
+    const half = findHalf(id);
+    if (!conn.conn || !half) {
+      return;
+    }
+
+    await restartHalf(conn.conn, half);
+
+    const sent = `Restart command sent to the ${half.name} half.`;
+    if (id === SETTINGS_HALF_ID) {
+      // Close first, so the restart is not reported as a lost connection
+      disconnect();
+      notify(`${sent} This connection closes now.`);
+    } else {
+      notify(sent);
+    }
+  };
+
   const proceed = (action: GuardAction) => {
     switch (action.kind) {
       case "close":
@@ -313,6 +339,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         break;
       case "disconnect":
         disconnect();
+        break;
+      case "restart":
+        restart(action.half).catch(report);
         break;
     }
   };
@@ -340,8 +369,16 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       <UnsavedChangesDialog
         state={guardState}
         locked={lockState !== LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED}
-        settingsHalfName={settingsInfo?.halves.find((h) => h.id === 0)?.name}
+        settingsHalfName={findHalf(SETTINGS_HALF_ID)?.name}
         onChoice={guard.choose}
+      />
+      <RestartDialog
+        half={findHalf(restartHalfId)}
+        onConfirm={({ id }) => {
+          setRestartHalfId(undefined);
+          guard.request({ kind: "restart", half: id });
+        }}
+        onCancel={() => setRestartHalfId(undefined)}
       />
       <ConnectModal
         open={!conn.conn}
@@ -366,6 +403,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           onDiscard={() => discard().catch(report)}
           onDisconnect={() => guard.request({ kind: "disconnect" })}
           onResetSettings={() => resetSettings().catch(report)}
+          halves={settingsInfo?.halves}
+          onRestart={({ id }) => setRestartHalfId(id)}
+          onMenuOpened={() => refreshInfo().catch(report)}
         />
         <SectionTabs
           settingsInfo={settingsInfo}
