@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useDevice } from "../device/DeviceContext";
 import type { Combo, ComboSlots, ComboUpdate } from "./model";
 import { hasEnoughKeys, hasValidOutput } from "./validate";
@@ -32,7 +32,18 @@ export function useComboEditor(combos: ComboSlots, layerIds: number[]) {
   const { slot, draft, unsentKeys } = selection ?? {};
   const stored = slot === undefined ? undefined : combos[slot];
 
-  // Forget unsent keys when the keys of the combo changed under them, for example by an undo
+  // Forget unsent keys for good when an undo or redo changes the keys under them, since a later one can bring the old keys back
+  useEffect(() => {
+    const { current } = latestSelection;
+    if (current?.slot === undefined || !current.unsentKeys) {
+      return;
+    }
+
+    if (combos[current.slot]?.keyPositions !== current.unsentKeys.pickedFrom) {
+      setSelection({ ...current, unsentKeys: undefined });
+    }
+  }, [combos, setSelection]);
+
   const shownKeys =
     unsentKeys?.pickedFrom === stored?.keyPositions
       ? unsentKeys?.keys

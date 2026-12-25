@@ -36,6 +36,20 @@ const describeBehavior = (
   displayName: string
 ): GetBehaviorDetailsResponse => ({ id, displayName, metadata: [] });
 
+// Add this to the behaviors of a keyboard to use it
+export const LAYER_TAP: GetBehaviorDetailsResponse = {
+  id: 4,
+  displayName: "Layer-Tap",
+  metadata: [
+    {
+      param1: [{ name: "Layer", layerId: {} }],
+      param2: [
+        { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 4095 } },
+      ],
+    },
+  ],
+};
+
 const isSameBinding = (a: BehaviorBinding, b: BehaviorBinding | undefined) =>
   a.behaviorId === b?.behaviorId &&
   a.param1 === b.param1 &&

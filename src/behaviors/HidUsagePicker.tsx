@@ -30,6 +30,7 @@ export interface HidUsagePickerProps {
   label?: string;
   value?: number;
   usagePages: HidUsagePage[];
+  isDisabled?: boolean;
   onValueChanged: (value?: number) => void;
 }
 
@@ -113,6 +114,7 @@ export const HidUsagePicker = ({
   label,
   value,
   usagePages,
+  isDisabled,
   onValueChanged,
 }: HidUsagePickerProps) => {
   const mods = useMemo(() => {
@@ -153,11 +155,12 @@ export const HidUsagePicker = ({
       <ComboBox
         selectedKey={value ? mask_mods(value) : null}
         onSelectionChange={selectionChanged}
+        isDisabled={isDisabled}
         aria-labelledby="hid-usage-picker"
       >
         <div className="flex">
           <Input className="p-1 rounded-l" />
-          <Button className="rounded-r bg-primary text-primary-content w-8 h-8 flex justify-center items-center">
+          <Button className="rounded-r bg-primary text-primary-content rac-disabled:opacity-50 w-8 h-8 flex justify-center items-center">
             <ChevronDown className="size-4" />
           </Button>
         </div>
@@ -173,7 +176,8 @@ export const HidUsagePicker = ({
       </ComboBox>
       <CheckboxGroup
         aria-label="Implicit Modifiers"
-        className="flex flex-wrap gap-px"
+        className="flex flex-wrap gap-px rac-disabled:opacity-50"
+        isDisabled={isDisabled}
         value={mods}
         onChange={modifiersChanged}
       >

@@ -1,6 +1,6 @@
 import { BehaviorBindingParametersSet } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 import { ParameterValuePicker } from "./ParameterValuePicker";
-import { findParameterSet } from "./parameters";
+import { findParameterSet, validateValue } from "./parameters";
 
 export interface BehaviorParametersPickerProps {
   param1?: number;
@@ -30,11 +30,10 @@ export const BehaviorParametersPicker = ({
       </div>
     );
   } else {
-    const set = findParameterSet(
-      metadata,
-      layers.map((l) => l.id),
-      param1
-    );
+    const layerIds = layers.map((l) => l.id);
+    const set = findParameterSet(metadata, layerIds, param1);
+    // A binding to a removed layer is refused, so nothing else in it can change before the layer
+    const needsLayer = !!set && !validateValue(layerIds, param1, set.param1);
     return (
       <>
         <ParameterValuePicker
@@ -48,9 +47,11 @@ export const BehaviorParametersPicker = ({
             values={set!.param2}
             value={param2}
             layers={layers}
+            isDisabled={needsLayer}
             onValueChanged={onParam2Changed}
           />
         )}
+        {needsLayer && <p>This layer was removed. Choose another one first.</p>}
       </>
     );
   }

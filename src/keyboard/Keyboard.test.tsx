@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { FakeKeyboard, PLAIN, UNLOCK } from "../test/fakeKeyboard";
+import { FakeKeyboard, LAYER_TAP, PLAIN, UNLOCK } from "../test/fakeKeyboard";
 
 const call_rpc = vi.hoisted(() => vi.fn());
 vi.mock("../rpc/logging", () => ({ call_rpc }));
@@ -176,6 +176,30 @@ describe("the last unlock key", () => {
 
     expect(keyboard.stored[0].bindings[0].behaviorId).toBe(PLAIN);
     expect(screen.queryByText("Last Studio unlock key")).toBeNull();
+  });
+});
+
+describe("a key with a removed layer", () => {
+  it("shows the layer by its id and needs a new one before its tap key can change", async () => {
+    const binding = { behaviorId: LAYER_TAP.id, param1: 7, param2: 0x70004 };
+    const keyboard = await renderKeyboard((k) => {
+      k.behaviors.push(LAYER_TAP);
+      k.stored[0].bindings[0] = binding;
+    });
+    await run(() => fireEvent.click(screen.getByText("Layer-Tap")));
+    const tapKey = () =>
+      screen.getByRole<HTMLInputElement>("combobox", { name: /^Key/ });
+    const shift = () =>
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "L Shift" });
+    expect([tapKey().disabled, shift().disabled]).toEqual([true, true]);
+
+    await run(() =>
+      fireEvent.change(screen.getByDisplayValue("Removed layer 7"), {
+        target: { value: "1" },
+      })
+    );
+    expect(keyboard.stored[0].bindings[0]).toEqual({ ...binding, param1: 1 });
+    expect([tapKey().disabled, shift().disabled]).toEqual([false, false]);
   });
 });
 

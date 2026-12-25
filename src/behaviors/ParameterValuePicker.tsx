@@ -6,6 +6,7 @@ export interface ParameterValuePickerProps {
   value?: number;
   values: BehaviorParameterValueDescription[];
   layers: { id: number; name: string }[];
+  isDisabled?: boolean;
   onValueChanged: (value?: number) => void;
 }
 
@@ -13,6 +14,7 @@ export const ParameterValuePicker = ({
   value,
   values,
   layers,
+  isDisabled,
   onValueChanged,
 }: ParameterValuePickerProps) => {
   if (values.length == 0) {
@@ -22,6 +24,7 @@ export const ParameterValuePicker = ({
       <div>
         <select
           value={value}
+          disabled={isDisabled}
           className="h-8 rounded"
           onChange={(e) => onValueChanged(parseInt(e.target.value))}
         >
@@ -41,6 +44,7 @@ export const ParameterValuePicker = ({
             min={values[0].range.min}
             max={values[0].range.max}
             value={value}
+            disabled={isDisabled}
             onChange={(e) => onValueChanged(parseInt(e.target.value))}
           />
         </div>
@@ -51,6 +55,7 @@ export const ParameterValuePicker = ({
           onValueChanged={onValueChanged}
           label={values[0].name}
           value={value}
+          isDisabled={isDisabled}
           usagePages={[
             { id: 7, min: 4, max: values[0].hidUsage.keyboardMax },
             { id: 12, max: values[0].hidUsage.consumerMax },
@@ -63,6 +68,7 @@ export const ParameterValuePicker = ({
           <label>{values[0].name}: </label>
           <select
             value={value}
+            disabled={isDisabled}
             className="h-8 rounded"
             onChange={(e) => onValueChanged(parseInt(e.target.value))}
           >

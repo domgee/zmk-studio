@@ -236,6 +236,7 @@ export function useCombos(settingsInfo: Info | null | undefined) {
       const done = await doIt?.(async () => {
         // A redo runs this again
         untrack ??= track(write);
+        write.refused = false;
 
         try {
           if (creation?.refused) {

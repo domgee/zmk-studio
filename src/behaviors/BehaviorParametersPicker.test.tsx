@@ -39,6 +39,7 @@ it("shows a removed layer by its id, with the second parameter, until another on
   expect(select.value).toBe("7");
   expect(options(select)).toEqual(["Removed layer 7", "Base", "Nav"]);
   expect(screen.getByRole<HTMLInputElement>("spinbutton").value).toBe("3");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton").disabled).toBe(true);
 
   fireEvent.change(select, { target: { value: "0" } });
   expect(onParam1Changed).toHaveBeenCalledWith(0);
@@ -46,4 +47,5 @@ it("shows a removed layer by its id, with the second parameter, until another on
 
 it("lists only the layers of the keymap otherwise", () => {
   expect(options(renderPicker(5).select)).toEqual(["Base", "Nav"]);
+  expect(screen.getByRole<HTMLInputElement>("spinbutton").disabled).toBe(false);
 });

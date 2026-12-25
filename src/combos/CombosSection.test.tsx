@@ -12,6 +12,7 @@ import {
   FakeKeyboard,
   infoWithCombos,
   KEY_PRESS,
+  LAYER_TAP,
   PLAIN,
   UNLOCK,
 } from "../test/fakeKeyboard";
@@ -330,6 +331,41 @@ describe("a new combo whose first write is unanswered", () => {
       enabled: false,
     });
   });
+
+  it("can be redone with its later edits after a refused redo", async () => {
+    await renderSection();
+    const answer = await createWithDelay();
+    await tap(() => editor().getByLabelText("On"));
+    await run(answer);
+    await run(() => history.undo());
+    await run(() => history.undo());
+    expect(keyboard.combos.size).toBe(0);
+
+    keyboard.writeStatus = WriteSlotResponse.WRITE_ERR_GENERIC;
+    await run(() => history.redo());
+    expect(keyboard.combos.size).toBe(0);
+
+    await run(() => history.redo());
+    await run(() => history.redo());
+
+    expect(keyboard.combos.get(0)).toMatchObject({
+      keyPositions: [0, 1],
+      enabled: false,
+    });
+    expect(history.canRedo).toBe(false);
+  });
+
+  it("keeps too few keys in the draft when it is refused", async () => {
+    await renderSection();
+    const answer = await createWithDelay();
+    keyboard.writeStatus = WriteSlotResponse.WRITE_ERR_GENERIC;
+
+    await tap(() => keyButton(0));
+    await run(answer);
+
+    expect(editor().getByText("New combo")).toBeTruthy();
+    expect(selectedKeys()).toEqual([1]);
+  });
 });
 
 describe("a draft", () => {
@@ -547,6 +583,30 @@ describe("an edit", () => {
     await run(() => history.undo());
 
     expect(selectedKeys()).toEqual([0, 1, 2]);
+
+    // Redo brings back the keys they were picked from
+    await run(() => history.undo());
+    await run(() => history.redo());
+    await run(() => history.redo());
+    expect(selectedKeys()).toEqual([1, 2]);
+  });
+
+  it("of the key needs a new layer first when the output has a removed one", async () => {
+    keyboard.behaviors.push(LAYER_TAP);
+    const binding = { behaviorId: LAYER_TAP.id, param1: 3, param2: 0x70004 };
+    await renderSection({ 0: combo({ binding }) });
+    await selectRow(0);
+    const tapKey = () => editor().getByRole<HTMLInputElement>("combobox", { name: /^Key/ });
+    expect(tapKey().disabled).toBe(true);
+
+    await run(() =>
+      fireEvent.change(editor().getByDisplayValue("Removed layer 3"), {
+        target: { value: "5" },
+      })
+    );
+
+    expect(writes()).toEqual([combo({ binding: { ...binding, param1: 5 } })]);
+    expect(tapKey().disabled).toBe(false);
   });
 });
 
