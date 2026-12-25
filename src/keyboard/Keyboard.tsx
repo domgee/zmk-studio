@@ -24,6 +24,8 @@ import { UndoRedoContext } from "../undoRedo";
 import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
 import { useNotices } from "../misc/Notices";
 import { useDevice } from "../device/DeviceContext";
+import { ConfirmDialog } from "../misc/ConfirmDialog";
+import { losesLastUnlockKey } from "./unlockKey";
 import { produce } from "immer";
 import { deserializeLayoutZoom, LayoutZoom } from "./PhysicalLayout";
 import { useLocalStorageState } from "../misc/useLocalStorageState";
@@ -58,6 +60,9 @@ export default function Keyboard() {
     number | undefined
   >(undefined);
   const [pickerVersion, setPickerVersion] = useState(0);
+  const [unlockWarning, setUnlockWarning] = useState<
+    { label: string; goOn: () => void } | undefined
+  >(undefined);
 
   const conn = useContext(ConnectionContext);
   const undoRedo = useContext(UndoRedoContext);
@@ -65,7 +70,11 @@ export default function Keyboard() {
 
   useEffect(() => {
     setSelectedKeyPosition(undefined);
+    setUnlockWarning(undefined);
   }, [conn]);
+
+  // Show the value the keyboard has, after a choice that was not applied
+  const resetPicker = useCallback(() => setPickerVersion((v) => v + 1), []);
 
   const callKeymap = useCallback(
     async (request: NonNullable<Request["keymap"]>) => {
@@ -119,7 +128,7 @@ export default function Keyboard() {
   );
 
   const doUpdateBinding = useCallback(
-    async (binding: BehaviorBinding) => {
+    (binding: BehaviorBinding) => {
       if (!keymap || selectedKeyPosition === undefined) {
         console.error(
           "Can't update binding without a selected key position and loaded keymap"
@@ -147,19 +156,28 @@ export default function Keyboard() {
         });
       }
 
-      const done = await undoRedo?.doIt(async () => {
-        // Read the old value here, since an edit queued before this one may have changed it
-        const oldBinding = findLayer(getKeymap(), layerId).bindings[
-          keyPosition
-        ];
+      async function update() {
+        const done = await undoRedo?.doIt(async () => {
+          // Read the old value here, since an edit queued before this one may have changed it
+          const oldBinding = findLayer(getKeymap(), layerId).bindings[
+            keyPosition
+          ];
 
-        await setBinding(binding);
-        return () => setBinding(oldBinding);
-      });
+          await setBinding(binding);
+          return () => setBinding(oldBinding);
+        });
 
-      // Show the value the keyboard kept
-      if (!done) {
-        setPickerVersion((v) => v + 1);
+        if (!done) {
+          resetPicker();
+        }
+      }
+
+      if (
+        losesLastUnlockKey(keymap, behaviors, { layerId, keyPosition, binding })
+      ) {
+        setUnlockWarning({ label: "Replace anyway", goOn: update });
+      } else {
+        update();
       }
     },
     [
@@ -167,6 +185,8 @@ export default function Keyboard() {
       editKeymap,
       getKeymap,
       keymap,
+      behaviors,
+      resetPicker,
       undoRedo,
       selectedLayerIndex,
       selectedKeyPosition,
@@ -286,15 +306,30 @@ export default function Keyboard() {
 
   const removeLayer = useCallback(() => {
     const layerId = keymap?.layers[selectedLayerIndex]?.id;
-    if (layerId === undefined) {
+    if (!keymap || layerId === undefined) {
       return;
     }
 
-    undoRedo?.doIt(async () => {
-      const index = await doRemoveLayer(layerId);
-      return () => doRestoreLayer(layerId, index);
-    }, layerId);
-  }, [undoRedo, keymap, selectedLayerIndex, doRemoveLayer, doRestoreLayer]);
+    const remove = () => {
+      undoRedo?.doIt(async () => {
+        const index = await doRemoveLayer(layerId);
+        return () => doRestoreLayer(layerId, index);
+      }, layerId);
+    };
+
+    if (losesLastUnlockKey(keymap, behaviors, { removedLayerId: layerId })) {
+      setUnlockWarning({ label: "Remove layer anyway", goOn: remove });
+    } else {
+      remove();
+    }
+  }, [
+    undoRedo,
+    keymap,
+    behaviors,
+    selectedLayerIndex,
+    doRemoveLayer,
+    doRestoreLayer,
+  ]);
 
   const changeLayerName = useCallback(
     (layerId: number, _oldName: string, newName: string) => {
@@ -335,6 +370,30 @@ export default function Keyboard() {
 
   return (
     <div className="grid grid-cols-[auto_1fr] grid-rows-[1fr_minmax(10em,auto)] bg-base-300 max-w-full min-w-0 min-h-0">
+      <ConfirmDialog
+        open={!!unlockWarning}
+        title="Last Studio unlock key"
+        buttons={[
+          {
+            label: unlockWarning?.label ?? "",
+            onClick: () => {
+              setUnlockWarning(undefined);
+              unlockWarning?.goOn();
+            },
+          },
+        ]}
+        onCancel={() => {
+          setUnlockWarning(undefined);
+          resetPicker();
+        }}
+      >
+        <p>
+          This is the only key that unlocks the keyboard for this app. Without
+          it the keyboard cannot be unlocked again after it locks. Only a
+          configuration factory reset brings it back, and that also removes the
+          Bluetooth pairings.
+        </p>
+      </ConfirmDialog>
       <div className="p-2 flex flex-col gap-2 bg-base-200 row-span-2">
         {layouts && (
           <div className="col-start-3 row-start-1 row-end-2">
@@ -354,7 +413,10 @@ export default function Keyboard() {
               onLayerClicked={setSelectedLayerIndex}
               onLayerMoved={moveLayer}
               canAdd={(keymap.availableLayers || 0) > 0}
-              canRemove={(keymap.layers?.length || 0) > 1}
+              canRemove={
+                // Wait for the behaviors, since they tell which key is the unlock key
+                keymap.layers.length > 1 && Object.keys(behaviors).length > 0
+              }
               onAddClicked={addLayer}
               onRemoveClicked={removeLayer}
               onLayerNameChanged={changeLayerName}

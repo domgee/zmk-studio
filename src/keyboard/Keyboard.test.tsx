@@ -36,8 +36,9 @@ function Harness({ connection }: { connection: { conn: any } }) {
   );
 }
 
-async function renderKeyboard() {
+async function renderKeyboard(prepare?: (keyboard: FakeKeyboard) => void) {
   const keyboard = new FakeKeyboard();
+  prepare?.(keyboard);
   call_rpc.mockImplementation(keyboard.call);
 
   await act(async () => {
@@ -143,5 +144,36 @@ describe("layer undo", () => {
     ]);
     expect(keyboard.order).toEqual([0, 1, 5]);
     expect(keyboard.stored[3].bindings[0].behaviorId).toBe(PLAIN);
+  });
+});
+
+describe("the last unlock key", () => {
+  it("is kept on cancel and replaced on confirm", async () => {
+    const keyboard = await renderKeyboard((k) => {
+      k.stored[0].bindings[0].behaviorId = UNLOCK;
+    });
+    const replace = async () => {
+      await run(() => fireEvent.click(screen.getByText("Unlock")));
+      await run(() =>
+        fireEvent.change(screen.getByRole("combobox", { name: "Behavior" }), {
+          target: { value: String(PLAIN) },
+        })
+      );
+    };
+
+    await replace();
+    expect(screen.getByText("Last Studio unlock key")).toBeTruthy();
+    await run(() => fireEvent.click(screen.getByText("Cancel")));
+
+    expect(keyboard.edits()).toEqual([]);
+    expect(
+      screen.getByRole<HTMLSelectElement>("combobox", { name: "Behavior" }).value
+    ).toBe(String(UNLOCK));
+
+    await replace();
+    await run(() => fireEvent.click(screen.getByText("Replace anyway")));
+
+    expect(keyboard.stored[0].bindings[0].behaviorId).toBe(PLAIN);
+    expect(screen.queryByText("Last Studio unlock key")).toBeNull();
   });
 });
