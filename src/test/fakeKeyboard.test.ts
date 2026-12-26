@@ -143,7 +143,14 @@ describe("the taps and holds of the fake keyboard", () => {
   });
 
   it.each([
-    [0x000700ff, WriteSlotResponse.WRITE_OK],
+    [0x00070001, WriteSlotResponse.WRITE_OK],
+    [0x00070097, WriteSlotResponse.WRITE_OK],
+    [0x00070098, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+    [0x000700df, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+    [0x000700e0, WriteSlotResponse.WRITE_OK],
+    [0x000700e7, WriteSlotResponse.WRITE_OK],
+    [0x000700e8, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+    [0x000700ff, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
     [0x02070004, WriteSlotResponse.WRITE_OK],
     [0x000c0fff, WriteSlotResponse.WRITE_OK],
     [0x00070100, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
@@ -395,6 +402,43 @@ describe("the slots of the fake keyboard", () => {
     await send({ core: { resetSettings: true } });
     await save();
     expect(told()).toEqual([true, false]);
+  });
+
+  it("tell the clean state after a save when the keyboard started with an unused slot", async () => {
+    keyboard.keyActions.set(0, { tap: plain, hold: plain });
+    const enqueue = vi.spyOn(keyboard.notifications, "enqueue");
+    expect(await isUnsaved()).toBe(true);
+    expect(enqueue).not.toHaveBeenCalled();
+
+    await save();
+
+    expect(enqueue.mock.calls).toEqual([
+      [{ keymap: { unsavedChangesStatusChanged: false } }],
+    ]);
+  });
+
+  it("refuse a write to an unreadable slot, also after a clear, a save and a discard", async () => {
+    keyboard.stored[0].bindings[0] = action(KEY_ACTIONS_ID, 0);
+    keyboard.keyActions.set(1, { tap: plain, hold: plain });
+    keyboard.damageSlot(0);
+    const { WRITE_ERR_GENERIC, WRITE_ERR_INVALID_BEHAVIOR, WRITE_OK } =
+      WriteSlotResponse;
+
+    expect(await write(0, plain)).toBe(WRITE_ERR_GENERIC);
+    expect(await write(0, missing)).toBe(WRITE_ERR_INVALID_BEHAVIOR);
+    expect(await clear(ACTIONS, 0)).toBe(ClearSlotResponse.CLEAR_OK);
+    expect(await write(0, plain)).toBe(WRITE_ERR_GENERIC);
+    expect(await isUnsaved()).toBe(false);
+
+    await save();
+    expect(await write(0, plain)).toBe(WRITE_ERR_GENERIC);
+    await discard();
+    expect(await write(0, plain)).toBe(WRITE_ERR_GENERIC);
+
+    // The other slot can be cleared and written again
+    expect(await clear(ACTIONS, 1)).toBe(ClearSlotResponse.CLEAR_OK);
+    expect(await isUnsaved()).toBe(true);
+    expect(await write(1, plain)).toBe(WRITE_OK);
   });
 
   it("have a backup of the global options only when they differ from the stock ones", async () => {

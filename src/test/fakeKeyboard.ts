@@ -61,10 +61,12 @@ const describeBehavior = (
 
 const KEY_PARAMETER = {
   name: "Key",
-  hidUsage: { keyboardMax: 255, consumerMax: 4095 },
+  hidUsage: { keyboardMax: 0x97, consumerMax: 4095 },
 };
 const KEYBOARD_PAGE = 0x07;
 const CONSUMER_PAGE = 0x0c;
+const LEFT_CONTROL = 0xe0;
+const RIGHT_GUI = 0xe7;
 
 // Check a parameter like the firmware does, apart from the checks of the app
 function isTakenParameter(
@@ -88,9 +90,15 @@ function isTakenParameter(
       // The highest byte holds the modifiers
       const page = (param >>> 16) & 0xff;
       const id = param & 0xffff;
-      return page === KEYBOARD_PAGE
-        ? id > 0 && id <= hidUsage.keyboardMax
-        : page === CONSUMER_PAGE && id <= hidUsage.consumerMax;
+      if (page === KEYBOARD_PAGE) {
+        // The modifiers lie above the highest key
+        return (
+          (id > 0 && id <= hidUsage.keyboardMax) ||
+          (id >= LEFT_CONTROL && id <= RIGHT_GUI)
+        );
+      }
+
+      return page === CONSUMER_PAGE && id <= hidUsage.consumerMax;
     }
 
     return layerId ? param < LAYER_SLOTS : param === 0;
@@ -314,7 +322,7 @@ export class FakeKeyboard {
   locked = false;
   // Unsaved changes outside the slots, whose state follows from what they hold and what is stored
   private othersUnsaved = false;
-  // The state in the last notification. A boot does not tell its state
+  // The state at the boot or in the last notification
   private notifiedUnsaved = false;
   layoutCount = 1;
   activeLayout = 0;
@@ -332,6 +340,8 @@ export class FakeKeyboard {
   holdTapPositions = new Map<number, HoldTapOptions>();
   // Outputs, taps and holds this firmware lacks, remembered per place since they were loaded
   private missingBindings = new Map<string, BehaviorBinding>();
+  // The taps and holds whose record could not be read. Fill it through damageSlot
+  private unreadableSlots = new Set<number>();
   // The slots changed since the last load or save
   private changedSlots = new Set<string>();
   // Set to refuse the next write, clear or read of slots
@@ -377,6 +387,13 @@ export class FakeKeyboard {
     let open!: () => void;
     this.gates.push([matches, new Promise((r) => (open = r))]);
     return open;
+  }
+
+  // Damage the record of a tap and hold before the keyboard starts
+  damageSlot(slot: number) {
+    this.keyActions.delete(slot);
+    this.unreadableSlots.add(slot);
+    this.info!.unreadableRecords++;
   }
 
   setLocked(locked: boolean) {
@@ -440,6 +457,7 @@ export class FakeKeyboard {
   private start() {
     this.saved = this.content();
     this.afterLoad();
+    this.notifiedUnsaved = this.unsaved;
   }
 
   private markSaved() {
@@ -738,11 +756,18 @@ export class FakeKeyboard {
         const status =
           this.checkBinding(`tap ${slot}`, tap, refused) ||
           this.checkBinding(`hold ${slot}`, hold, refused);
-        if (status === WriteSlotResponse.WRITE_OK) {
-          this.changeSlot(feature, slot, () =>
-            this.keyActions.set(slot, keyActions)
-          );
+        if (status !== WriteSlotResponse.WRITE_OK) {
+          return status;
         }
+
+        // A save would replace the record, so the keyboard refuses the write
+        if (this.unreadableSlots.has(slot)) {
+          return WriteSlotResponse.WRITE_ERR_GENERIC;
+        }
+
+        this.changeSlot(feature, slot, () =>
+          this.keyActions.set(slot, keyActions)
+        );
 
         return status;
       }
