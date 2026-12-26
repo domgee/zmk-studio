@@ -33,6 +33,7 @@ import type { AvailableDevice } from "./tauri/index";
 import { RestoreDialog } from "./backup/RestoreDialog";
 import { useBackup } from "./backup/useBackup";
 import { CombosSection } from "./combos/CombosSection";
+import { TimingSection } from "./dualFunction/TimingSection";
 import Keyboard from "./keyboard/Keyboard";
 import { DeviceProvider, useDevice } from "./device/DeviceContext";
 import { SectionTabs, type Section } from "./SectionTabs";
@@ -633,7 +634,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           // React 18 has no type for this attribute
           {...(undoRedo.held ? { inert: "" } : {})}
         >
-          {section === "keys" ? <Keyboard /> : <CombosSection />}
+          {section === "keys" && <Keyboard />}
+          {section === "combos" && <CombosSection />}
+          {section === "dualFunction" && <TimingSection />}
         </div>
         <AppFooter
           noSettingsService={settingsInfo === null}

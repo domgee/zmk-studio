@@ -18,6 +18,7 @@ import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 import type { ComboSlots } from "../combos/model";
 import { useCombos } from "../combos/useCombos";
+import { useHoldTapOptions } from "../dualFunction/useHoldTapOptions";
 import { useKeyActions } from "../dualFunction/useKeyActions";
 import { useNotices } from "../misc/Notices";
 import { ConnectionContext } from "../rpc/ConnectionContext";
@@ -295,6 +296,7 @@ export function useDeviceData() {
     confirmedCombos,
     keyActions.placeOutput
   );
+  const options = useHoldTapOptions(info.settingsInfo);
   const unsaved = useUnsaved(info.settingsInfo);
   const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
 
@@ -316,6 +318,7 @@ export function useDeviceData() {
     ...keymap,
     ...keyActions,
     ...combos,
+    ...options,
     ...unsaved,
     selectedLayerIndex,
     setSelectedLayerIndex,

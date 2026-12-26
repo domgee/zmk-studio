@@ -6,6 +6,7 @@ import {
   Info,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { SectionTabs } from "./SectionTabs";
+import { infoWithDualFunction } from "./test/fakeKeyboard";
 
 const withCombos = Info.fromPartial({
   features: [
@@ -40,6 +41,24 @@ describe("SectionTabs", () => {
       );
       expect(labels()).toEqual(["Keys"]);
     }
+  });
+
+  it("lists the dual-function keys when the keyboard has them in a known format", () => {
+    const info = infoWithDualFunction();
+    const { rerender } = render(
+      <SectionTabs settingsInfo={info} selected="keys" onSelected={() => {}} />
+    );
+    expect(labels()).toEqual(["Keys", "Combos", "Dual-function keys"]);
+
+    info.features.at(-1)!.formatVersion = 2;
+    rerender(
+      <SectionTabs
+        settingsInfo={{ ...info }}
+        selected="keys"
+        onSelected={() => {}}
+      />
+    );
+    expect(labels()).toEqual(["Keys", "Combos"]);
   });
 
   it("selects a section and leaves one the keyboard lacks", () => {

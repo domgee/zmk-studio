@@ -3,9 +3,9 @@ import {
   FeatureId,
   type Info,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { hasFeature } from "./device/featureDetect";
+import { hasFeature, supportsDualFunction } from "./device/featureDetect";
 
-export type Section = "keys" | "combos";
+export type Section = "keys" | "combos" | "dualFunction";
 
 export interface SectionTabsProps {
   settingsInfo: Info | null | undefined;
@@ -24,6 +24,10 @@ export const SectionTabs = ({
 
   if (hasFeature(settingsInfo, FeatureId.FEATURE_COMBOS)) {
     sections.push({ id: "combos", label: "Combos" });
+  }
+
+  if (supportsDualFunction(settingsInfo)) {
+    sections.push({ id: "dualFunction", label: "Dual-function keys" });
   }
 
   const isListed = sections.some((s) => s.id === selected);

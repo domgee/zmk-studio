@@ -25,8 +25,10 @@ import { BindingEditor } from "../dualFunction/BindingEditor";
 import {
   isDualFunction,
   type KeyOutput,
+  readDualFunction,
   slotBinding,
 } from "../dualFunction/model";
+import { PositionTiming } from "../dualFunction/PositionTiming";
 import type { KeptSlot } from "../dualFunction/useKeyActions";
 import { useNotices } from "../misc/Notices";
 import { useDevice } from "../device/DeviceContext";
@@ -503,7 +505,7 @@ export default function Keyboard() {
         </div>
       )}
       {keymap && selectedBinding && (
-        <div className="p-2 col-start-2 row-start-2 bg-base-200 max-h-[50vh] overflow-auto">
+        <div className="p-2 flex flex-col gap-3 col-start-2 row-start-2 bg-base-200 max-h-[50vh] overflow-auto">
           <BindingEditor
             key={`${keymap.layers[selectedLayerIndex].id}-${selectedKeyPosition}-${pickerVersion}`}
             output={selectedBinding}
@@ -512,6 +514,13 @@ export default function Keyboard() {
             dualFunctions={dualFunctions}
             onChange={doUpdateBinding}
           />
+          {selectedKeyPosition !== undefined &&
+            readDualFunction(selectedBinding, dualFunctions) && (
+              <PositionTiming
+                key={selectedKeyPosition}
+                position={selectedKeyPosition}
+              />
+            )}
         </div>
       )}
     </div>
