@@ -35,7 +35,7 @@ import {
   type ComboUpdate,
 } from "./model";
 
-async function readCombos(
+export async function readCombos(
   conn: RpcConnection,
   slotCount: number
 ): Promise<ComboSlots> {

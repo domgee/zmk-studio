@@ -15,6 +15,7 @@ import {
 } from "@zmkfirmware/zmk-studio-ts-client";
 import {
   FakeKeyboard,
+  infoWithBackup,
   infoWithCombos,
   PLAIN,
   UNLOCK,
@@ -265,6 +266,24 @@ describe("App", () => {
     expect(screen.queryByText(/to bootloader/)).toBeNull();
     await click("Disconnect");
     expect(dialogIsOpen()).toBe(true);
+  });
+
+  it.each([
+    ["offers backup and restore", 160, null],
+    ["offers no backup and no restore without a chunk size", 0, "true"],
+  ])("%s", async (_name, recordChunkBytes, disabled) => {
+    await openApp(() => {
+      keyboard.info = infoWithBackup();
+      keyboard.info.limits!.recordChunkBytes = recordChunkBytes;
+    });
+
+    await openMenu();
+
+    expect(
+      ["Back up…", "Restore from backup…"].map((name) =>
+        screen.getByRole("menuitem", { name }).getAttribute("aria-disabled")
+      )
+    ).toEqual([disabled, disabled]);
   });
 
   describe("keeps edits out", () => {

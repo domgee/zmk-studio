@@ -13,13 +13,16 @@ import type {
   SaveChangesErrorCode,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import {
+  BackupReadStatus,
   ClearSlotResponse,
   FeatureId,
   Info,
   ReadSlotsStatus,
+  RestoreStatus,
   type Combo,
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { crc32 } from "../backup/crc32";
 
 export const PLAIN = 1;
 export const UNLOCK = 2;
@@ -74,6 +77,48 @@ export const infoWithCombos = (slotCount: number) =>
     },
   });
 
+// Describe a firmware with backup and restore, whose sizes differ from those of the real keyboards
+export const infoWithBackup = () =>
+  Info.fromPartial({
+    features: [
+      {
+        id: FeatureId.FEATURE_KEYMAP,
+        formatVersion: 1,
+        slotCount: LAYER_SLOTS,
+      },
+      { id: FeatureId.FEATURE_COMBOS, formatVersion: 1, slotCount: 4 },
+    ],
+    limits: {
+      comboMaxKeys: COMBO_MAX_KEYS,
+      comboWindowMinMs: 5,
+      comboWindowMaxMs: 400,
+      comboIdleMaxMs: 900,
+      layerCount: LAYER_SLOTS,
+      recordChunkBytes: 40,
+    },
+    firmware: {
+      buildId: "11111111.22222222.33333333",
+      builtAt: 1700000000,
+      variant: "studio",
+      board: "testboard",
+    },
+  });
+
+const ORDER_BYTES = 32;
+const NO_LAYER = 0xff;
+
+// Make a record of the fake. The app must not look into it, so it differs from the real ones
+function encodeRecord(value: unknown): Uint8Array {
+  const content = new TextEncoder().encode(JSON.stringify(value));
+  const record = new Uint8Array(content.length + 4);
+  record.set(content);
+  new DataView(record.buffer).setUint32(content.length, crc32(content), true);
+  return record;
+}
+
+const decodeRecord = (record: number[]) =>
+  JSON.parse(new TextDecoder().decode(Uint8Array.from(record.slice(0, -4))));
+
 // Answer requests one at a time like the firmware does. Layers keep their content while they are removed
 export class FakeKeyboard {
   // Close this controller to lose the connection
@@ -103,6 +148,7 @@ export class FakeKeyboard {
   ];
   // Without the settings service the firmware behaves like stock ZMK
   info: Info | null = null;
+  serial = Uint8Array.of(0xa1, 0xb2, 0xc3, 0xd4);
   locked = false;
   unsaved = false;
   layoutCount = 1;
@@ -120,6 +166,13 @@ export class FakeKeyboard {
   writeStatus: WriteSlotResponse | undefined;
   clearStatus: ClearSlotResponse | undefined;
   readStatus: ReadSlotsStatus | undefined;
+  // Set to damage the answers to the next reads of a record
+  damagedReads = 0;
+  // Set to end a restore with this status at one of its steps
+  restoreStatus: Partial<Record<"begin" | "write" | "commit", RestoreStatus>> =
+    {};
+  // The records received so far, by feature and slot. Undefined without a restore
+  private staged: Map<string, number[]> | undefined;
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
   nextLayerId: number | undefined;
@@ -166,6 +219,122 @@ export class FakeKeyboard {
     });
   }
 
+  private encodeSlot(feature: FeatureId, slot: number): Uint8Array {
+    if (feature === FeatureId.FEATURE_KEYMAP) {
+      return this.order.includes(slot)
+        ? encodeRecord(this.stored[slot])
+        : new Uint8Array();
+    }
+
+    const combo = this.combos.get(slot);
+    return combo ? encodeRecord(combo) : new Uint8Array();
+  }
+
+  private backupRead(feature: FeatureId, slot: number, offset: number) {
+    this.staged = undefined;
+
+    const { features, limits } = this.info!;
+    const slotCount = features.find((f) => f.id === feature)?.slotCount;
+    if (slotCount === undefined || slot >= slotCount) {
+      return {
+        status:
+          slotCount === undefined
+            ? BackupReadStatus.BACKUP_READ_ERR_INVALID_FEATURE
+            : BackupReadStatus.BACKUP_READ_ERR_INVALID_SLOT,
+        totalSize: 0,
+        data: new Uint8Array(),
+      };
+    }
+
+    const record = this.encodeSlot(feature, slot);
+    const data = record.slice(offset, offset + limits!.recordChunkBytes);
+    if (this.damagedReads > 0 && data.length > 0) {
+      this.damagedReads--;
+      data[0] ^= 1;
+    }
+
+    return {
+      status: BackupReadStatus.BACKUP_READ_OK,
+      totalSize: record.length,
+      data,
+    };
+  }
+
+  private restoreWrite(
+    feature: FeatureId,
+    slot: number,
+    offset: number,
+    data: Uint8Array
+  ): RestoreStatus {
+    if (!this.staged) {
+      return RestoreStatus.RESTORE_ERR_NO_SESSION;
+    }
+
+    const key = `${feature}:${slot}`;
+    const record = this.staged.get(key) ?? [];
+    const isMisfit =
+      offset !== record.length ||
+      data.length > this.info!.limits!.recordChunkBytes;
+    const status =
+      this.restoreStatus.write ??
+      (isMisfit
+        ? RestoreStatus.RESTORE_ERR_INVALID_OFFSET
+        : RestoreStatus.RESTORE_OK);
+
+    if (status === RestoreStatus.RESTORE_OK) {
+      this.staged.set(key, [...record, ...data]);
+    } else {
+      this.staged = undefined;
+    }
+
+    return status;
+  }
+
+  private loadStaged(staged: Map<string, number[]>, layerOrder: Uint8Array) {
+    this.order = [...layerOrder].filter((id) => id !== NO_LAYER);
+    this.stored.forEach((layer) =>
+      Object.assign(layer, { name: `L${layer.id}`, bindings: plainKeys() })
+    );
+    this.combos.clear();
+
+    for (const [key, record] of staged) {
+      const [feature, slot] = key.split(":").map(Number);
+      if (feature === FeatureId.FEATURE_KEYMAP) {
+        this.stored[slot] = decodeRecord(record);
+      } else {
+        this.combos.set(slot, decodeRecord(record));
+      }
+    }
+  }
+
+  private restoreCommit(layerOrder: Uint8Array): RestoreStatus {
+    const { staged } = this;
+    this.staged = undefined;
+    if (!staged) {
+      return RestoreStatus.RESTORE_ERR_NO_SESSION;
+    }
+
+    const status = this.restoreStatus.commit ?? RestoreStatus.RESTORE_OK;
+
+    switch (status) {
+      case RestoreStatus.RESTORE_OK:
+        this.loadStaged(staged, layerOrder);
+        this.setUnsaved(false);
+        break;
+      case RestoreStatus.RESTORE_ERR_NOT_SAVED:
+      case RestoreStatus.RESTORE_ERR_SAVE_UNKNOWN:
+        this.loadStaged(staged, layerOrder);
+        this.setUnsaved(true);
+        break;
+      case RestoreStatus.RESTORE_ERR_SAVE_FAILED:
+      case RestoreStatus.RESTORE_ERR_NO_SPACE:
+        this.setUnsaved(false);
+        break;
+    }
+
+    return status;
+  }
+
   call = (_conn: RpcConnection, req: FakeRequest): Promise<RequestResponse> => {
     const result = this.queue.then(() => this.handle(req));
     this.queue = result.catch(() => {});
@@ -191,6 +360,10 @@ export class FakeKeyboard {
       throw new MetaError(ErrorConditions.UNLOCK_REQUIRED);
     }
 
+    if (core?.resetSettings || keymap?.saveChanges || keymap?.discardChanges) {
+      this.staged = undefined;
+    }
+
     if (core?.resetSettings) {
       if (!this.resetFails) {
         this.unsaved = false;
@@ -202,7 +375,7 @@ export class FakeKeyboard {
     if (core?.getDeviceInfo) {
       return answer({
         core: {
-          getDeviceInfo: { name: "Keyboard", serialNumber: new Uint8Array() },
+          getDeviceInfo: { name: "Keyboard", serialNumber: this.serial },
         },
       });
     }
@@ -224,6 +397,42 @@ export class FakeKeyboard {
 
       if (settings.restart) {
         return answer({ settings: { restart: 0 } });
+      }
+
+      if (settings.backupRead) {
+        const { feature, slot, offset } = settings.backupRead;
+        return answer({
+          settings: { backupRead: this.backupRead(feature, slot, offset) },
+        });
+      }
+
+      if (settings.backupReadOrder) {
+        const layerOrder = new Uint8Array(ORDER_BYTES).fill(NO_LAYER);
+        layerOrder.set(this.order);
+        return answer({ settings: { backupReadOrder: { layerOrder } } });
+      }
+
+      if (settings.restoreBegin) {
+        const status = this.restoreStatus.begin ?? RestoreStatus.RESTORE_OK;
+        this.staged =
+          status === RestoreStatus.RESTORE_OK ? new Map() : undefined;
+        return answer({ settings: { restoreBegin: status } });
+      }
+
+      if (settings.restoreWrite) {
+        const { feature, slot, offset, data } = settings.restoreWrite;
+        return answer({
+          settings: {
+            restoreWrite: this.restoreWrite(feature, slot, offset, data),
+          },
+        });
+      }
+
+      if (settings.restoreCommit) {
+        const status = this.restoreCommit(settings.restoreCommit.layerOrder);
+        return answer({
+          settings: { restoreCommit: { status, feature: 1, slot: 3 } },
+        });
       }
 
       if (settings.readSlots) {

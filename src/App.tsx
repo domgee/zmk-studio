@@ -29,6 +29,8 @@ import {
   connect as tauri_serial_connect,
   list_devices as serial_list_devices,
 } from "./tauri/serial";
+import { RestoreDialog } from "./backup/RestoreDialog";
+import { useBackup } from "./backup/useBackup";
 import { CombosSection } from "./combos/CombosSection";
 import Keyboard from "./keyboard/Keyboard";
 import { DeviceProvider, useDevice } from "./device/DeviceContext";
@@ -346,6 +348,19 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     markSaved();
   }, [conn, idle, readInfoAgain, markSaved, reset, reload]);
 
+  const startOver = useCallback(() => {
+    reset();
+    reload();
+  }, [reset, reload]);
+
+  const {
+    question: restoreQuestion,
+    answerRestore,
+    backUp,
+    restoreFromFile,
+    changeBackupFolder,
+  } = useBackup({ conn: conn.conn, readInfoAgain, startOver });
+
   // Refuse edits until the request is answered, since a later one would be saved or lost with it unseen
   const runExclusive = async (request: () => Promise<void>) => {
     if (isHeld()) {
@@ -361,6 +376,13 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       release();
     }
   };
+
+  // Finish the edits made before it too, so the request sees them
+  const runWhenIdle = (request: () => Promise<void>) =>
+    runExclusive(async () => {
+      await idle();
+      await request();
+    });
 
   // Ask again for the next keyboard instead of opening the dialog for it
   useEffect(() => {
@@ -440,6 +462,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         }}
         onCancel={() => setRestartHalfId(undefined)}
       />
+      <RestoreDialog question={restoreQuestion} onAnswer={answerRestore} />
       <ConnectModal
         open={!conn.conn}
         transports={TRANSPORTS}
@@ -469,6 +492,10 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           onDiscard={() => runExclusive(discard)}
           onDisconnect={() => guard.request({ kind: "disconnect" })}
           onResetSettings={() => runExclusive(resetSettings)}
+          canBackUp={!!settingsInfo?.limits?.recordChunkBytes}
+          onBackUp={() => runWhenIdle(backUp)}
+          onRestoreBackup={() => runWhenIdle(restoreFromFile)}
+          onChangeBackupFolder={changeBackupFolder}
           halves={settingsInfo?.halves}
           onRestart={({ id }) => setRestartHalfId(id)}
           onMenuOpened={() => refreshInfo().catch(report)}

@@ -102,13 +102,13 @@ const STORAGE_REASONS: Partial<Record<StorageState, string>> = {
 };
 
 // The firmware can know states that this app does not
-const storageProblem = (state: StorageState) =>
+export const storageProblem = (state: StorageState) =>
   `The keyboard's settings storage cannot be used (${
     STORAGE_REASONS[state] ?? "the reason is unknown"
   })`;
 
 // Name the reset last, since it is the only step that deletes something
-const storageAdvice = (state: StorageState) =>
+export const storageAdvice = (state: StorageState) =>
   state === StorageState.STORAGE_NEWER_FORMAT
     ? "Install the newer firmware again to use the saved settings, or clear the storage with Restore Stock Settings."
     : "Restart the keyboard first, and clear the storage with Restore Stock Settings only if that does not help.";

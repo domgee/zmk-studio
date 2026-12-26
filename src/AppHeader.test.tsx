@@ -83,6 +83,27 @@ describe("the device menu", () => {
     expect(confirm.disabled).toBe(true);
   });
 
+  it.each([
+    ["a firmware that can make backups", { canBackUp: true }, null],
+    ["a firmware that cannot", { canBackUp: false }, "true"],
+    ["a busy header", { canBackUp: true, busy: true }, "true"],
+  ])("has the backup items for %s", async (_name, props, disabled) => {
+    await openMenu(props);
+
+    const item = (name: string) => screen.getByRole("menuitem", { name });
+    const items = [
+      item("Back up…"),
+      item("Restore from backup…"),
+      item("Backup folder…"),
+    ];
+
+    expect(items.map((i) => i.getAttribute("aria-disabled"))).toEqual([
+      disabled,
+      disabled,
+      null,
+    ]);
+  });
+
   it("asks for fresh states when it opens", async () => {
     const onMenuOpened = vi.fn();
     await openMenu({ onMenuOpened });
