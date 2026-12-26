@@ -29,6 +29,7 @@ async function setUp() {
   ];
   const onConnecting = vi.fn();
   const onTransportCreated = vi.fn();
+  const onUpdateFirmware = vi.fn();
 
   await act(async () => {
     render(
@@ -39,6 +40,7 @@ async function setUp() {
           transports={transports}
           onConnecting={onConnecting}
           onTransportCreated={onTransportCreated}
+          onUpdateFirmware={onUpdateFirmware}
         />
       </NoticesProvider>
     );
@@ -52,7 +54,14 @@ async function setUp() {
   }
 
   expect(onConnecting).toHaveBeenCalledTimes(2);
-  return { finishSlow, failSlow, onTransportCreated, quickTransport };
+  return {
+    finishSlow,
+    failSlow,
+    onConnecting,
+    onTransportCreated,
+    onUpdateFirmware,
+    quickTransport,
+  };
 }
 
 describe("ConnectModal", () => {
@@ -62,9 +71,35 @@ describe("ConnectModal", () => {
 
     await act(async () => finishSlow(late));
 
-    expect(onTransportCreated.mock.calls).toEqual([[quickTransport, false]]);
+    expect(onTransportCreated.mock.calls).toEqual([
+      [
+        quickTransport,
+        expect.objectContaining({ label: "Quick" }),
+        { id: "Quick", label: "Quick" },
+      ],
+    ]);
     expect(late.abortController.signal.aborted).toBe(true);
     expect(quickTransport.abortController.signal.aborted).toBe(false);
+  });
+
+  it("ends a running attempt before it opens the firmware update", async () => {
+    const { finishSlow, onConnecting, onTransportCreated, onUpdateFirmware } =
+      await setUp();
+    onTransportCreated.mockClear();
+    const late = transport("Slow");
+    await act(async () => {
+      fireEvent.click(screen.getByText("Slow"));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Update firmware…"));
+    });
+    await act(async () => finishSlow(late));
+
+    expect(onUpdateFirmware).toHaveBeenCalledTimes(1);
+    expect(onConnecting).toHaveBeenCalledTimes(4);
+    expect(onTransportCreated).not.toHaveBeenCalled();
+    expect(late.abortController.signal.aborted).toBe(true);
   });
 
   it("does not show the error of an attempt that was replaced", async () => {

@@ -23,6 +23,7 @@ const actions: GuardAction[] = [
   { kind: "disconnect" },
   { kind: "restart", half: 0 },
   { kind: "restart", half: 1 },
+  { kind: "update" },
 ];
 
 function setUp({ unsaved = true } = {}) {
@@ -237,6 +238,79 @@ describe("the guard", () => {
   });
 });
 
+describe("the guard before an update", () => {
+  const action: GuardAction = { kind: "update" };
+
+  it("does not go on when the connection is lost while edits finish", async () => {
+    const { guard, deps, release } = setUp({ unsaved: false });
+    let finishEdit!: () => void;
+    deps.idle.mockReturnValueOnce(new Promise((r) => (finishEdit = r)));
+
+    const request = guard.request(action);
+    guard.connectionLost();
+    expect(guard.getState()).toEqual({ phase: "idle" });
+    finishEdit();
+    await request;
+
+    expect(deps.proceed).not.toHaveBeenCalled();
+    expect(guard.getState()).toEqual({ phase: "idle" });
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not go on when the connection is lost before the answer is used", async () => {
+    const { guard, deps } = setUp({ unsaved: true });
+    let answer!: (unsaved: boolean) => void;
+    deps.hasUnsavedChanges.mockReturnValueOnce(
+      new Promise((r) => (answer = r))
+    );
+
+    const request = guard.request(action);
+    await vi.waitFor(() => expect(deps.hasUnsavedChanges).toHaveBeenCalled());
+    guard.connectionLost();
+    answer(true);
+    await request;
+
+    expect(deps.proceed).not.toHaveBeenCalled();
+    expect(guard.getState()).toEqual({ phase: "idle" });
+  });
+
+  it("does not go on after an error of a connection that is gone, and leaves the text to the update", async () => {
+    const { guard, deps } = setUp();
+    deps.hasUnsavedChanges.mockRejectedValue(new ConnectionClosedError());
+
+    await guard.request(action);
+
+    expect(deps.proceed).not.toHaveBeenCalled();
+    expect(deps.report).not.toHaveBeenCalled();
+    expect(guard.getState()).toEqual({ phase: "idle" });
+  });
+
+  it("is dropped when the user cancels the update, but no other action is", async () => {
+    const { guard, deps } = setUp();
+    await guard.request(action);
+    guard.cancelUpdate();
+    expect(guard.getState()).toEqual({ phase: "idle" });
+
+    await guard.request({ kind: "quit" });
+    guard.cancelUpdate();
+    expect(guard.getState().phase).toBe("asking");
+    expect(deps.proceed).not.toHaveBeenCalled();
+  });
+});
+
+describe("the guard while a firmware copy starts", () => {
+  it("does not go on when the copy started during the check", async () => {
+    const { guard, deps, release } = setUp({ unsaved: false });
+    deps.mayLeave.mockReturnValueOnce(true).mockReturnValue(false);
+
+    await guard.request({ kind: "quit" });
+
+    expect(deps.proceed).not.toHaveBeenCalled();
+    expect(guard.getState()).toEqual({ phase: "idle" });
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("readUnsavedChanges", () => {
   const conn = {} as RpcConnection;
 
@@ -250,7 +324,9 @@ describe("readUnsavedChanges", () => {
     });
 
     expect(await readUnsavedChanges(conn, () => false)).toBe(true);
-    expect(call_rpc.mock.calls).toEqual([[conn, { settings: { getInfo: true } }]]);
+    expect(call_rpc.mock.calls).toEqual([
+      [conn, { settings: { getInfo: true } }, undefined],
+    ]);
   });
 
   it("asks the keymap service without the settings service", async () => {
@@ -344,6 +420,21 @@ describe("UnsavedChangesDialog", () => {
     expect(screen.getByText(/The restart needs the unlock too/)).toBeTruthy();
 
     rerender(dialog(restart, { locked: false }));
+    expect(labels()).toEqual(["Save", "Discard", "Cancel"]);
+  });
+
+  it("only cancels an update while locked or after a failed check", () => {
+    const update: GuardAction = { kind: "update" };
+    const { rerender } = render(dialog(update, { locked: true }));
+    expect(labels()).toEqual(["Cancel"]);
+    expect(
+      screen.getByText("Press the Studio unlock key first.")
+    ).toBeTruthy();
+
+    rerender(dialog(update, { locked: false, checkFailed: true }));
+    expect(labels()).toEqual(["Cancel"]);
+
+    rerender(dialog(update, { locked: false }));
     expect(labels()).toEqual(["Save", "Discard", "Cancel"]);
   });
 

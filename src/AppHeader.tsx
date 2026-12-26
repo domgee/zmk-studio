@@ -19,7 +19,7 @@ import type { Half } from "@zmkfirmware/zmk-studio-ts-client/settings";
 export interface AppHeaderProps {
   connectedDeviceLabel?: string;
   unsaved?: boolean;
-  // Block Save, Discard, backups and Restore while one of them, or a check before leaving, is running
+  // Block Save, Discard, backups, updates and Restore while one of them, or a check before leaving, is running
   busy?: boolean;
   onSave?: () => void | Promise<void>;
   onDiscard?: () => void | Promise<void>;
@@ -32,6 +32,7 @@ export interface AppHeaderProps {
   onBackUp?: () => void | Promise<void>;
   onRestoreBackup?: () => void | Promise<void>;
   onChangeBackupFolder?: () => void | Promise<void>;
+  onUpdateFirmware?: () => void;
   // The parts of the keyboard that can restart to their bootloader
   halves?: Half[];
   onRestart?: (half: Half) => void;
@@ -57,6 +58,7 @@ export const AppHeader = ({
   onBackUp,
   onRestoreBackup,
   onChangeBackupFolder,
+  onUpdateFirmware,
   halves = [],
   onRestart,
   onMenuOpened,
@@ -126,6 +128,13 @@ export const AppHeader = ({
               onAction={onDisconnect}
             >
               Disconnect
+            </MenuItem>
+            <MenuItem
+              className="px-2 py-1 hover:bg-base-200 rac-disabled:opacity-50"
+              isDisabled={busy}
+              onAction={onUpdateFirmware}
+            >
+              Firmware update…
             </MenuItem>
             <MenuItem
               className="px-2 py-1 hover:bg-base-200 rac-disabled:opacity-50"

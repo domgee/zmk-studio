@@ -13,10 +13,11 @@ import { call_rpc } from "../rpc/logging";
 
 // Get what the keyboard's settings service reports, or null when the firmware has no such service
 export async function readSettingsInfo(
-  conn: RpcConnection
+  conn: RpcConnection,
+  opts?: { timeoutMs: number }
 ): Promise<Info | null> {
   try {
-    const resp = await call_rpc(conn, { settings: { getInfo: true } });
+    const resp = await call_rpc(conn, { settings: { getInfo: true } }, opts);
     const info = resp.settings?.getInfo;
     if (!info) {
       throw new NoResponseError();

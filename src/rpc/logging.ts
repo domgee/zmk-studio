@@ -17,6 +17,9 @@ export function mark_closed(conn: RpcConnection) {
   closed_connections.add(conn);
 }
 
+export const is_closed = (conn: RpcConnection): boolean =>
+  closed_connections.has(conn);
+
 // Set what closes the connection when a request gets no answer, the answer to another request or a broken stream
 export function on_unusable(conn: RpcConnection, handler: (e: Error) => void) {
   unusable_handlers.set(conn, handler);

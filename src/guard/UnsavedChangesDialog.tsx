@@ -17,8 +17,10 @@ export const UnsavedChangesDialog = ({
   const open = state.phase === "asking" || state.phase === "working";
   const checkFailed = state.phase === "asking" && state.checkFailed;
   const error = state.phase === "asking" ? state.error : undefined;
-  // The keyboard refuses a restart while it is locked, so there is nothing to go on to
-  const needsUnlock = locked && open && state.action.kind === "restart";
+  const isUpdate = open && state.action.kind === "update";
+  // The keyboard refuses a restart while it is locked, and an update needs its backup, so there is nothing to go on to
+  const needsUnlock =
+    locked && open && (state.action.kind === "restart" || isUpdate);
 
   const button = (label: string, choice: GuardChoice): DialogButton => ({
     label,
@@ -26,7 +28,7 @@ export const UnsavedChangesDialog = ({
   });
 
   let buttons: DialogButton[];
-  if (needsUnlock) {
+  if (needsUnlock || (checkFailed && isUpdate)) {
     buttons = [];
   } else if (checkFailed) {
     buttons = [button("Continue anyway", "leave")];
@@ -63,7 +65,11 @@ export const UnsavedChangesDialog = ({
         </p>
       )}
       {needsUnlock && (
-        <p>The restart needs the unlock too. Press the Studio unlock key.</p>
+        <p>
+          {isUpdate
+            ? "Press the Studio unlock key first."
+            : "The restart needs the unlock too. Press the Studio unlock key."}
+        </p>
       )}
       {error && <p role="alert">{error}</p>}
     </ConfirmDialog>

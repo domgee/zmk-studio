@@ -4,7 +4,9 @@ export type GuardAction =
   | { kind: "close" }
   | { kind: "quit" }
   | { kind: "disconnect" }
-  | { kind: "restart"; half: number };
+  | { kind: "restart"; half: number }
+  // Go on to the firmware update, which needs the connection
+  | { kind: "update" };
 
 // Leave means to go on without a request, whatever the keyboard holds
 export type GuardChoice = "save" | "discard" | "leave" | "cancel";
@@ -49,6 +51,8 @@ export interface UnsavedGuard {
   choose: (choice: GuardChoice) => Promise<void>;
   // Close the dialog, since its choices need the connection
   connectionLost: () => void;
+  // Drop an update that is being decided, since the user cancelled it
+  cancelUpdate: () => void;
 }
 
 export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
@@ -72,6 +76,12 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
   };
 
   const proceed = async (action: GuardAction) => {
+    // Ask again, since a firmware copy can have started during the check
+    if (!deps.mayLeave()) {
+      setState({ phase: "idle" });
+      return;
+    }
+
     setState({ phase: "leaving", action });
 
     try {
@@ -103,13 +113,25 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
 
       // Do this before edits are refused
       deps.commitInput();
-      setState({ phase: "checking", action });
+      const checking: GuardState = { phase: "checking", action };
+      setState(checking);
 
       let unsaved = false;
       try {
         await deps.idle();
         unsaved = await deps.hasUnsavedChanges();
       } catch (e) {
+        // The update was dropped, and the user knows
+        if (getState() !== checking) {
+          return;
+        }
+
+        // Without the connection nothing can be updated, and the update tells so itself
+        if (action.kind === "update" && isConnectionGone(e)) {
+          setState({ phase: "idle" });
+          return;
+        }
+
         deps.report(e);
 
         if (!isConnectionGone(e)) {
@@ -118,6 +140,10 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
         }
 
         // Go on without the dialog, since nothing can be saved or discarded anymore
+      }
+
+      if (getState() !== checking) {
+        return;
       }
 
       if (unsaved) {
@@ -167,7 +193,21 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
     },
 
     connectionLost() {
-      if (state.phase === "asking" || state.phase === "working") {
+      // The other actions go on without the check
+      const endsCheck =
+        state.phase === "checking" && state.action.kind === "update";
+
+      if (
+        endsCheck ||
+        state.phase === "asking" ||
+        state.phase === "working"
+      ) {
+        setState({ phase: "idle" });
+      }
+    },
+
+    cancelUpdate() {
+      if (state.phase !== "idle" && state.action.kind === "update") {
         setState({ phase: "idle" });
       }
     },

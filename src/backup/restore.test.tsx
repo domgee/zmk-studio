@@ -61,7 +61,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 import App from "../App";
 import { buildBackup } from "./format";
 import { readBackup } from "./readBackup";
-import { backUpBeforeUpdate } from "./saveBackup";
 
 const COMMIT_TIMEOUT_MS = 30_000;
 // What the backup holds for the first key in the tests that edit it. Saved is PLAIN, and the edit is UNLOCK
@@ -212,7 +211,7 @@ beforeEach(() => {
   // Keep a second unlock key, so no warning opens
   keyboard.stored[0].bindings[1].behaviorId = UNLOCK;
 
-  files = {};
+  files = { firmware_info: () => [] };
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(async (command, args) => {
     const command_answer = files[command];
@@ -391,34 +390,6 @@ describe("a backup", () => {
     await step(() => save("/x"));
 
     expect(isShown("Backup saved to /x.")).toBe(true);
-  });
-
-  it("goes to the backup folder without a dialog before an update", async () => {
-    const saved: any[] = [];
-    files.backup_save_auto = (args) => {
-      saved.push(args);
-      return "/backups/auto";
-    };
-
-    const result = await backUpBeforeUpdate(keyboard.conn);
-
-    expect(result).toEqual({
-      path: "/backups/auto",
-      complete: true,
-      unsavedChanges: false,
-    });
-    expect(saved[0].baseName).toMatch(/ before update$/);
-    expect(JSON.parse(saved[0].content).reason).toBe("before-update");
-  });
-
-  it("counts as failed before an update when the folder is not known", async () => {
-    files.backup_save_auto = () => {
-      throw { code: "settings_unreadable", text: "settings.json" };
-    };
-
-    await expect(backUpBeforeUpdate(keyboard.conn)).rejects.toThrow(
-      /the backup folder is not known/
-    );
   });
 });
 

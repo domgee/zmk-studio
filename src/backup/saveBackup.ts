@@ -1,6 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import type { RpcConnection } from "@zmkfirmware/zmk-studio-ts-client";
-import { saveBackupAs, saveBackupInFolder } from "../tauri/backupFiles";
+import { saveBackupAs } from "../tauri/backupFiles";
 import { type BackupReason, backupName, buildBackup } from "./format";
 import { readBackup } from "./readBackup";
 
@@ -37,26 +37,14 @@ export async function makeBackup(
   };
 }
 
-const toSaved = (
-  path: string,
-  { complete, unsavedChanges }: BackupFile
-): SavedBackup => ({ path, complete, unsavedChanges });
-
 // Let the user choose where to save a backup. Get null when the user cancels
-export async function saveWithDialog(
-  file: BackupFile
-): Promise<SavedBackup | null> {
-  const path = await saveBackupAs(file.name, file.content);
+export async function saveWithDialog({
+  name,
+  content,
+  complete,
+  unsavedChanges,
+}: BackupFile): Promise<SavedBackup | null> {
+  const path = await saveBackupAs(name, content);
 
-  return path === null ? null : toSaved(path, file);
-}
-
-// Save a backup in the backup folder without a dialog, before the firmware is updated.
-// It throws when there is no backup, with a reason that errorText gives. An incomplete one is saved and marked in the result
-export async function backUpBeforeUpdate(
-  conn: RpcConnection
-): Promise<SavedBackup> {
-  const file = await makeBackup(conn, "before-update");
-
-  return toSaved(await saveBackupInFolder(file.name, file.content), file);
+  return path === null ? null : { path, complete, unsavedChanges };
 }

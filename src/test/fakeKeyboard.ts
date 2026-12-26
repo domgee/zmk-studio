@@ -160,6 +160,8 @@ export class FakeKeyboard {
   private gates: [(req: FakeRequest) => boolean, Promise<void>][] = [];
   saveError: SaveChangesErrorCode | undefined;
   resetFails = false;
+  // Called when a half gets the restart command
+  onRestart: (half: number) => void = () => {};
   combos = new Map<number, Combo>();
   // Outputs this firmware lacks, remembered per slot since the combos were loaded
   private missingOutputs = new Map<number, BehaviorBinding>();
@@ -423,6 +425,7 @@ export class FakeKeyboard {
       }
 
       if (settings.restart) {
+        this.onRestart(settings.restart.half);
         return answer({ settings: { restart: 0 } });
       }
 

@@ -104,6 +104,20 @@ describe("the device menu", () => {
     ]);
   });
 
+  it.each([
+    ["also for a firmware without backups", { canBackUp: false }, null],
+    ["not while the header is busy", { busy: true }, "true"],
+  ])("offers the firmware update %s", async (_name, props, disabled) => {
+    const onUpdateFirmware = vi.fn();
+    await openMenu({ ...props, onUpdateFirmware });
+    const item = screen.getByRole("menuitem", { name: "Firmware update…" });
+
+    fireEvent.click(item);
+
+    expect(item.getAttribute("aria-disabled")).toBe(disabled);
+    expect(onUpdateFirmware).toHaveBeenCalledTimes(disabled ? 0 : 1);
+  });
+
   it("asks for fresh states when it opens", async () => {
     const onMenuOpened = vi.fn();
     await openMenu({ onMenuOpened });

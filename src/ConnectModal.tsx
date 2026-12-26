@@ -22,15 +22,23 @@ export interface ConnectModalProps {
   transports: TransportFactory[];
   // Called when an attempt starts, which ends the one before it
   onConnecting: () => void;
-  onTransportCreated: (t: RpcTransport, isWireless: boolean) => void;
+  // Called with the device the user chose and its transport
+  onTransportCreated: (
+    t: RpcTransport,
+    factory: TransportFactory,
+    device: AvailableDevice
+  ) => void;
+  // Called when the user wants to update a keyboard that does not connect
+  onUpdateFirmware?: () => void;
 }
 
-function deviceList(
-  open: boolean,
-  transports: TransportFactory[],
-  onConnecting: () => void,
-  onTransportCreated: (t: RpcTransport, isWireless: boolean) => void
-) {
+function deviceList({
+  open = false,
+  transports,
+  onConnecting,
+  onTransportCreated,
+  onUpdateFirmware,
+}: ConnectModalProps) {
   const { report } = useNotices();
   const [devices, setDevices] = useState<
     Array<[TransportFactory, AvailableDevice]>
@@ -100,7 +108,7 @@ function deviceList(
         if (isReplaced()) {
           transport.abortController.abort("Replaced");
         } else {
-          onTransportCreated(transport, !!factory.isWireless);
+          onTransportCreated(transport, factory, device);
         }
       } catch (e) {
         // The user has already picked another device
@@ -111,6 +119,13 @@ function deviceList(
     },
     [devices, onConnecting, onTransportCreated, report]
   );
+
+  // End a running attempt, so no connection opens during the update
+  const updateFirmware = () => {
+    lastAttempt.current++;
+    onConnecting();
+    onUpdateFirmware?.();
+  };
 
   return (
     <div>
@@ -149,23 +164,27 @@ function deviceList(
           </ListBoxItem>
         )}
       </ListBox>
+      {onUpdateFirmware && (
+        <button
+          type="button"
+          className="mt-4 rounded bg-base-200 hover:bg-base-300 px-3 py-2"
+          onClick={updateFirmware}
+        >
+          Update firmware…
+        </button>
+      )}
     </div>
   );
 }
 
-export const ConnectModal = ({
-  open,
-  transports,
-  onConnecting,
-  onTransportCreated,
-}: ConnectModalProps) => {
-  const dialog = useModalRef(open || false, false, false);
+export const ConnectModal = (props: ConnectModalProps) => {
+  const dialog = useModalRef(props.open || false, false, false);
 
   return (
     <GenericModal ref={dialog} className="max-w-xl">
       <h1 className="text-xl">Welcome to ZMK Studio</h1>
       <NoticeList className="my-2" />
-      {deviceList(open || false, transports, onConnecting, onTransportCreated)}
+      {deviceList(props)}
     </GenericModal>
   );
 };

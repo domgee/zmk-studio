@@ -29,6 +29,7 @@ import {
   connect as tauri_serial_connect,
   list_devices as serial_list_devices,
 } from "./tauri/serial";
+import type { AvailableDevice } from "./tauri/index";
 import { RestoreDialog } from "./backup/RestoreDialog";
 import { useBackup } from "./backup/useBackup";
 import { CombosSection } from "./combos/CombosSection";
@@ -37,7 +38,10 @@ import { DeviceProvider, useDevice } from "./device/DeviceContext";
 import { SectionTabs, type Section } from "./SectionTabs";
 import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
-import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
+import {
+  type GetDeviceInfoResponse,
+  LockState,
+} from "@zmkfirmware/zmk-studio-ts-client/core";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { getBackupSupport, isStorageBroken } from "./device/featureDetect";
 import { RestartDialog } from "./device/RestartDialog";
@@ -54,6 +58,14 @@ import { AppFooter } from "./AppFooter";
 import { AboutModal } from "./AboutModal";
 import { LicenseNoticeModal } from "./misc/LicenseNoticeModal";
 import { NoticeList, NoticesProvider, useNotices } from "./misc/Notices";
+import { toHex } from "./misc/hex";
+import { FirmwareNotice } from "./update/FirmwareNotice";
+import { UpdateDialog } from "./update/UpdateDialog";
+import {
+  type ConnectedKeyboard,
+  useBoards,
+  useUpdate,
+} from "./update/useUpdate";
 
 const TRANSPORTS: TransportFactory[] = [
   {
@@ -115,12 +127,23 @@ const FIRST_ANSWER_TIMEOUT_MS = 3000;
 function useKeyboardConnection() {
   const { notify } = useNotices();
   const [conn, setConn] = useState<ConnectionState>({ conn: null });
-  const [deviceName, setDeviceName] = useState<string | undefined>(undefined);
+  const [keyboard, setKeyboard] = useState<ConnectedKeyboard | undefined>(
+    undefined
+  );
   const endCurrent = useRef<((message?: string) => void) | null>(null);
+  const isQuiet = useRef(false);
 
+  // Get the connection, or undefined when the keyboard does not answer or has another serial number than the expected one
   const connect = useCallback(
-    async (transport: RpcTransport, isWireless: boolean) => {
+    async (
+      transport: RpcTransport,
+      factory: TransportFactory,
+      device: AvailableDevice,
+      expectedSerial?: string
+    ): Promise<RpcConnection | undefined> => {
       endCurrent.current?.();
+
+      const isWireless = !!factory.isWireless;
 
       const abort = new AbortController();
       const rpc = create_rpc_connection(transport, { signal: abort.signal });
@@ -139,11 +162,11 @@ function useKeyboardConnection() {
 
         if (endCurrent.current === end) {
           endCurrent.current = null;
-          setDeviceName(undefined);
+          setKeyboard(undefined);
           setConn({ conn: null });
         }
 
-        if (message) {
+        if (message && !isQuiet.current) {
           notify(message);
         }
       };
@@ -153,30 +176,43 @@ function useKeyboardConnection() {
         .catch((e) => console.log("Notifications ended", e))
         .then(() => end(LOST_CONNECTION_TEXT));
 
-      let name: string | undefined;
+      let info: GetDeviceInfoResponse | undefined;
       try {
         const resp = await call_rpc(
           rpc,
           { core: { getDeviceInfo: true } },
           { timeoutMs: FIRST_ANSWER_TIMEOUT_MS }
         );
-        name = resp.core?.getDeviceInfo?.name;
+        info = resp.core?.getDeviceInfo;
       } catch (e) {
         console.error("Failed first RPC call", e);
       }
 
-      if (name === undefined) {
+      if (info === undefined) {
         end(noFirstAnswerText(isWireless));
-        return;
+        return undefined;
       }
 
       if (ended) {
-        return;
+        return undefined;
+      }
+
+      const serial = toHex(info.serialNumber);
+      if (expectedSerial !== undefined && serial !== expectedSerial) {
+        end();
+        return undefined;
       }
 
       on_unusable(rpc, (e) => end(errorText(e)));
-      setDeviceName(name);
+      setKeyboard({
+        name: info.name,
+        serial,
+        transport: factory.label,
+        device,
+        isWireless,
+      });
       setConn({ conn: rpc });
+      return rpc;
     },
     [notify]
   );
@@ -190,7 +226,12 @@ function useKeyboardConnection() {
     []
   );
 
-  return { conn, deviceName, connect, disconnect, reload };
+  // Keep back the messages about connections that end
+  const setQuiet = useCallback((quiet: boolean) => {
+    isQuiet.current = quiet;
+  }, []);
+
+  return { conn, keyboard, connect, disconnect, reload, setQuiet };
 }
 
 function Studio() {
@@ -250,7 +291,7 @@ interface WorkspaceProps {
 }
 
 function Workspace({ connection, undoRedo }: WorkspaceProps) {
-  const { conn, deviceName, connect, disconnect, reload } = connection;
+  const { conn, keyboard, connect, disconnect, reload, setQuiet } = connection;
   const { reset, idle, hold, isHeld } = undoRedo;
   const { notify, report } = useNotices();
   const lockState = useContext(LockStateContext);
@@ -375,6 +416,39 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     onSaveUnknown: () => setSaveUnknown(true),
   });
 
+  const boards = useBoards();
+  const update = useUpdate(boards, {
+    conn: conn.conn,
+    keyboard,
+    settingsInfo,
+    transports: TRANSPORTS,
+    connect,
+    disconnect: () => {
+      dropResults();
+      disconnect();
+    },
+    setQuiet,
+    blockLeaving: block,
+    hold,
+    askGuard: () => {
+      const stop = guard.subscribe(() => {
+        if (guard.getState().phase === "idle") {
+          stop();
+          update.guardEnded();
+        }
+      });
+
+      guard.request({ kind: "update" });
+
+      // The guard refuses at once while something else is in the way
+      if (guard.getState().phase === "idle") {
+        stop();
+        update.guardEnded();
+      }
+    },
+    cancelGuard: () => guard.cancelUpdate(),
+  });
+
   // Tell whether the user can leave now. Take a restore back that only waits for the user's answer
   const mayLeave = () => {
     answerRestore(false);
@@ -431,6 +505,8 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       case "close":
       case "quit":
         dropResults();
+        // Keep a firmware copy from starting while the window closes
+        update.leave();
         await getCurrentWindow().destroy();
         break;
       case "disconnect":
@@ -439,6 +515,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         break;
       case "restart":
         await restart(action.half);
+        break;
+      case "update":
+        update.guardPassed();
         break;
     }
   };
@@ -462,7 +541,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     <>
       <UnlockModal
         suspended={
-          guardState.phase === "asking" || guardState.phase === "working"
+          update.isOpen ||
+          guardState.phase === "asking" ||
+          guardState.phase === "working"
         }
       />
       <UnsavedChangesDialog
@@ -481,11 +562,13 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       />
       <RestoreDialog question={restoreQuestion} onAnswer={answerRestore} />
       <ConnectModal
-        open={!conn.conn}
+        open={!conn.conn && !update.isOpen}
         transports={TRANSPORTS}
         onConnecting={disconnect}
         onTransportCreated={connect}
+        onUpdateFirmware={() => update.open("rescue")}
       />
+      <UpdateDialog update={update} />
       <AboutModal
         open={showAbout}
         lastApplyUs={settingsInfo?.lastApplyUs}
@@ -498,7 +581,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       <NoticeList className="fixed bottom-10 right-2 z-20 max-w-sm" />
       <div className="bg-base-100 text-base-content h-full max-h-[100vh] w-full max-w-[100vw] inline-grid grid-cols-[auto] grid-rows-[auto_auto_1fr_auto] overflow-hidden">
         <AppHeader
-          connectedDeviceLabel={deviceName}
+          connectedDeviceLabel={keyboard?.name}
           unsaved={unsaved}
           busy={undoRedo.held}
           canUndo={undoRedo.canUndo}
@@ -513,6 +596,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           onBackUp={() => runExclusive(backUp)}
           onRestoreBackup={() => runExclusive(restoreFromFile)}
           onChangeBackupFolder={changeBackupFolder}
+          onUpdateFirmware={() => update.open("normal")}
           halves={settingsInfo?.halves}
           onRestart={({ id }) => mayLeave() && setRestartHalfId(id)}
           onMenuOpened={() => {
@@ -533,6 +617,12 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
             savedSettingsUnsure={
               saveUnknown || (!!conn.conn && restoreTriedOn === conn.conn)
             }
+          />
+          <FirmwareNotice
+            boards={boards}
+            info={settingsInfo}
+            busy={undoRedo.held}
+            onUpdate={() => update.open("normal")}
           />
         </div>
         <div

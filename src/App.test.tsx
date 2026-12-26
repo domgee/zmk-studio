@@ -42,6 +42,7 @@ vi.mock("./tauri/serial", () => ({
   list_devices: async () => [{ id: "1", label: "Port" }],
   connect: mocks.connect,
 }));
+vi.mock("./tauri/firmware", () => ({ readFirmwareInfo: async () => [] }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (name: string, cb: () => void) => {
     mocks.events[name] = cb;

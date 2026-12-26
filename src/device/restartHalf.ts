@@ -10,7 +10,10 @@ import { call_rpc } from "../rpc/logging";
 export const SETTINGS_HALF_ID = 0;
 
 // Send the restart command. It only tells that the command was sent, since the half cannot confirm the restart
-export async function restartHalf(conn: RpcConnection, { id, name }: Half) {
+export async function restartHalf(
+  conn: RpcConnection,
+  { id, name }: Pick<Half, "id" | "name">
+) {
   const resp = await call_rpc(conn, { settings: { restart: { half: id } } });
 
   switch (resp.settings?.restart) {
