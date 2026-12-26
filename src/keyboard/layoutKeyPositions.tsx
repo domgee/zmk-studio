@@ -3,14 +3,19 @@ import type {
   KeyPhysicalAttrs,
   Layer,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
+import { KEY_PRESS_ID } from "../behaviors/behaviorIds";
+import { actionLabel } from "../behaviors/bindingLabel";
 import type { BehaviorMap } from "../device/useDeviceData";
+import { type DualFunctionKeys, readDualFunction } from "../dualFunction/model";
 import { HidUsageLabel } from "./HidUsageLabel";
+import type { NamedLayer } from "./namedLayers";
 import type { KeyPosition } from "./PhysicalLayout";
 
 // Give what to show on a key. The index is the key position
 export type RenderLayoutKey = (index: number) => {
   id: string;
   header?: string;
+  corner?: string;
   label?: string;
   children?: ReactNode;
 };
@@ -35,12 +40,37 @@ export function keyPhysicalAttrsToPositions(
 
 // Label every key with what it does on a layer
 export const renderLayerKey =
-  (layer: Layer, behaviors: BehaviorMap): RenderLayoutKey =>
+  (
+    layer: Layer,
+    behaviors: BehaviorMap,
+    layers: NamedLayer[],
+    dualFunctions: DualFunctionKeys | undefined
+  ): RenderLayoutKey =>
   (index) => {
     const id = `${layer.id}-${index}`;
     const binding = layer.bindings[index];
     if (!binding) {
       return { id, header: "Unknown" };
+    }
+
+    const { tap, hold } = readDualFunction(binding, dualFunctions) ?? {};
+    if (tap && hold) {
+      const tapLabel = actionLabel(tap, behaviors, layers);
+      const holdLabel = actionLabel(hold, behaviors, layers);
+
+      return {
+        id,
+        corner: holdLabel,
+        label: `Key ${index + 1}, tap ${tapLabel}, hold ${holdLabel}`,
+        children:
+          tap.behaviorId === KEY_PRESS_ID ? (
+            <HidUsageLabel hid_usage={tap.param1} />
+          ) : (
+            <span className="text-xs text-center line-clamp-2 px-1">
+              {tapLabel}
+            </span>
+          ),
+      };
     }
 
     return {

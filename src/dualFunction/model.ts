@@ -86,16 +86,20 @@ export const slotOf = (
 ): number | undefined =>
   binding?.behaviorId === KEY_ACTIONS_ID ? binding.param1 : undefined;
 
-// Get the tap and hold of a binding, which are missing for an empty slot. Get undefined for any other kind of key
+// Get the tap and hold of a key or a combo, which are missing for an empty slot. Get undefined for any other kind of key
 export function readDualFunction(
-  binding: BehaviorBinding,
+  output: KeyOutput,
   keys: DualFunctionKeys | undefined
 ): Partial<DualFunction> | undefined {
   if (!keys) {
     return undefined;
   }
 
-  const { behaviorId, param1, param2 } = binding;
+  if (isDualFunction(output)) {
+    return output;
+  }
+
+  const { behaviorId, param1, param2 } = output;
   const tap = { behaviorId: KEY_PRESS_ID, param1: param2, param2: 0 };
 
   switch (behaviorId) {

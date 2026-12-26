@@ -338,6 +338,24 @@ describe("the editor of a dual-function key", () => {
   });
 });
 
+it("shows the tap on the key and the hold in its corner", async () => {
+  setKey(0, action(LAYER_TAP_ID, 1, A));
+  setKey(1, slotBinding(0));
+  setKey(2, slotBinding(1));
+  keyboard.keyActions.set(0, { tap: plain, hold: key(B) });
+  await open();
+
+  const first = keys().getByRole("button", { name: "Key 1, tap A, hold L1" });
+  expect(first.textContent).toBe("L1");
+  expect(within(first).getByLabelText("A")).toBeTruthy();
+  const second = keys().getByRole("button", {
+    name: "Key 2, tap Plain, hold B",
+  });
+  expect(second.textContent).toBe("BPlain");
+  // An empty slot
+  expect(keys().getByRole("button", { name: /^Dual/ })).toBeTruthy();
+});
+
 describe("an edit of a key", () => {
   it("to keys and layers is one request without a slot", async () => {
     setKey(0, key(A));

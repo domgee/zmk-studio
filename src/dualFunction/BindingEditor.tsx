@@ -83,8 +83,7 @@ export const BindingEditor = ({
 
   // Depend on the slot of this key only, so a change of another one does not drop a choice that is not complete
   const stored = useMemo(
-    () =>
-      isDualFunction(output) ? output : readDualFunction(output, dualFunctions),
+    () => readDualFunction(output, dualFunctions),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [output, inSlot, isSupported]
   );

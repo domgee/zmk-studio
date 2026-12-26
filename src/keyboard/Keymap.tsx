@@ -2,8 +2,9 @@ import {
   PhysicalLayout,
   Keymap as KeymapMsg,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
-import type { GetBehaviorDetailsResponse } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 
+import type { BehaviorMap } from "../device/useDeviceData";
+import type { DualFunctionKeys } from "../dualFunction/model";
 import {
   LayoutZoom,
   PhysicalLayout as PhysicalLayoutComp,
@@ -12,13 +13,13 @@ import {
   keyPhysicalAttrsToPositions,
   renderLayerKey,
 } from "./layoutKeyPositions";
-
-type BehaviorMap = Record<number, GetBehaviorDetailsResponse>;
+import { namedLayers } from "./namedLayers";
 
 export interface KeymapProps {
   layout: PhysicalLayout;
   keymap: KeymapMsg;
   behaviors: BehaviorMap;
+  dualFunctions: DualFunctionKeys | undefined;
   scale: LayoutZoom;
   selectedLayerIndex: number;
   selectedKeyPosition: number | undefined;
@@ -29,6 +30,7 @@ export const Keymap = ({
   layout,
   keymap,
   behaviors,
+  dualFunctions,
   scale,
   selectedLayerIndex,
   selectedKeyPosition,
@@ -40,7 +42,12 @@ export const Keymap = ({
 
   const positions = keyPhysicalAttrsToPositions(
     layout.keys,
-    renderLayerKey(keymap.layers[selectedLayerIndex], behaviors)
+    renderLayerKey(
+      keymap.layers[selectedLayerIndex],
+      behaviors,
+      namedLayers(keymap),
+      dualFunctions
+    )
   );
 
   return (

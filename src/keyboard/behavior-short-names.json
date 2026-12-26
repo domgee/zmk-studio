@@ -1,6 +1,7 @@
 {
     "Key Press": {"short": ""},
     "Bootloader": {"short": "Bootloadr"},
+    "Dual-function": {"short": "Dual"},
     "External Power": {"short": "Ext Pwr"},
     "Grave/Escape": {"short": "Grv/Esc"},
     "Key Repeat": {"short": "Key Rept"},

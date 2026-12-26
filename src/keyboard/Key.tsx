@@ -7,6 +7,8 @@ interface KeyProps {
   height: number;
   oneU: number;
   header?: string;
+  // Shown small at the top right, for a second thing the key does
+  corner?: string;
   // Replaces the text on the key for a screen reader
   label?: string;
   // Set only for a key that can be switched on and off
@@ -44,6 +46,7 @@ export const Key = ({
   height,
   oneU,
   header,
+  corner,
   label,
   pressed,
   onClick,
@@ -65,6 +68,13 @@ export const Key = ({
       onClick={onClick}
     >
       <div className={`absolute text-xs ${selected ? "text-primary-content" : "z1text-base-content"} opacity-80 top-1 text-nowrap left-1/2 font-light -translate-x-1/2 text-center`}>{shortenHeader(header)}</div>
+      {corner && (
+        <div
+          className={`absolute text-xs top-1 right-1 max-w-[90%] truncate opacity-80 ${selected ? "text-primary-content" : "text-base-content"}`}
+        >
+          {corner}
+        </div>
+      )}
       {children}
     </button>
   );

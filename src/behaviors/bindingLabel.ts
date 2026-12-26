@@ -2,11 +2,17 @@ import type { BehaviorParameterValueDescription } from "@zmkfirmware/zmk-studio-
 import type { BehaviorBinding } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { BehaviorMap } from "../device/useDeviceData";
 import {
+  type DualFunctionKeys,
+  type KeyOutput,
+  readDualFunction,
+} from "../dualFunction/model";
+import {
   hid_usage_get_label,
   hid_usage_page_and_id_from_usage,
 } from "../hid-usages";
 import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
 import { all_mods, mod_labels } from "./HidUsagePicker";
+import { KEY_PRESS_ID, MOMENTARY_LAYER_ID } from "./behaviorIds";
 import { findParameterSet, validateValue } from "./parameters";
 
 function usageLabel(usage: number): string {
@@ -51,11 +57,12 @@ function valueLabel(
   return undefined;
 }
 
-// Describe a binding in one line, with its key or layer by name
-export function bindingLabel(
+// Describe a behavior with its key or layer by name
+function singleLabel(
   { behaviorId, param1, param2 }: BehaviorBinding,
   behaviors: BehaviorMap,
-  layers: NamedLayer[]
+  layers: NamedLayer[],
+  hideName = false
 ): string {
   const behavior = behaviors[behaviorId];
   if (!behavior) {
@@ -65,11 +72,43 @@ export function bindingLabel(
   const layerIds = layers.map(({ id }) => id);
   const set = findParameterSet(behavior.metadata, layerIds, param1);
 
-  return [
-    behavior.displayName,
+  const values = [
     valueLabel(param1, set?.param1 ?? [], layers),
     valueLabel(param2, set?.param2 ?? [], layers),
-  ]
-    .filter(Boolean)
-    .join(" ");
+  ].filter(Boolean);
+
+  return (
+    hideName && values.length > 0 ? values : [behavior.displayName, ...values]
+  ).join(" ");
+}
+
+// Describe a tap or a hold. A key and a layer need no more than their name
+export function actionLabel(
+  action: BehaviorBinding,
+  behaviors: BehaviorMap,
+  layers: NamedLayer[]
+): string {
+  const isKeyOrLayer = [KEY_PRESS_ID, MOMENTARY_LAYER_ID].includes(
+    action.behaviorId
+  );
+
+  return singleLabel(action, behaviors, layers, isKeyOrLayer);
+}
+
+// Describe what a key or a combo does in one line
+export function bindingLabel(
+  output: KeyOutput,
+  behaviors: BehaviorMap,
+  layers: NamedLayer[],
+  dualFunctions?: DualFunctionKeys
+): string {
+  const actions = readDualFunction(output, dualFunctions);
+  if (actions?.tap && actions.hold) {
+    const { tap, hold } = actions;
+    return `Tap ${actionLabel(tap, behaviors, layers)}, hold ${actionLabel(hold, behaviors, layers)}`;
+  }
+
+  return "behaviorId" in output
+    ? singleLabel(output, behaviors, layers)
+    : "Dual-function";
 }

@@ -122,19 +122,25 @@ const Combos = ({
   } = editor;
 
   const renderKey = useMemo(() => {
-    const render = renderLayerKey(layerInView, behaviors);
+    const render = renderLayerKey(
+      layerInView,
+      behaviors,
+      layers,
+      dualFunctions
+    );
 
     return (index: number) => {
       const binding = layerInView.bindings[index];
       const name = `Key ${index + 1}`;
       return {
-        ...render(index),
         label: binding
           ? `${name}, ${bindingLabel(binding, behaviors, layers)}`
           : name,
+        // A dual-function key has a label of its own
+        ...render(index),
       };
     };
-  }, [layerInView, behaviors, layers]);
+  }, [layerInView, behaviors, layers, dualFunctions]);
 
   return (
     <div className="grid grid-cols-[14rem_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-base-300 min-w-0 min-h-0">
@@ -145,6 +151,7 @@ const Combos = ({
           selectedSlot={selected?.slot}
           layers={layers}
           behaviors={behaviors}
+          dualFunctions={dualFunctions}
           layoutKeys={layout.keys}
           onSelected={select}
           onAdd={() => startDraft(newCombo(layerInView.id, behaviors, limits))}

@@ -2,11 +2,13 @@ import { Plus } from "lucide-react";
 import type { KeyPhysicalAttrs } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import { bindingLabel } from "../behaviors/bindingLabel";
 import type { BehaviorMap } from "../device/useDeviceData";
+import type { DualFunctionKeys } from "../dualFunction/model";
 import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
 import { KeysPicture } from "./KeysPicture";
 import {
   hasLayer,
   lowestFreeSlot,
+  outputOf,
   removedLayerIds,
   type Combo,
   type ComboSlots,
@@ -31,6 +33,7 @@ export interface ComboListProps {
   selectedSlot: number | undefined;
   layers: NamedLayer[];
   behaviors: BehaviorMap;
+  dualFunctions: DualFunctionKeys | undefined;
   layoutKeys: KeyPhysicalAttrs[];
   onSelected: (slot: number) => void;
   onAdd: () => void;
@@ -42,6 +45,7 @@ export const ComboList = ({
   selectedSlot,
   layers,
   behaviors,
+  dualFunctions,
   layoutKeys,
   onSelected,
   onAdd,
@@ -86,7 +90,12 @@ export const ComboList = ({
                   {slot + 1}.{" "}
                   {isDraft
                     ? "New combo"
-                    : bindingLabel(combo.binding, behaviors, layers)}
+                    : bindingLabel(
+                        outputOf(combo),
+                        behaviors,
+                        layers,
+                        dualFunctions
+                      )}
                 </span>
                 {!combo.enabled && <span>Off</span>}
               </span>

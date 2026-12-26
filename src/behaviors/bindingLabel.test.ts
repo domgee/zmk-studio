@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { type KeyOutput, slotBinding } from "../dualFunction/model";
+import { KEY_PRESS_ID, LAYER_TAP_ID, MOMENTARY_LAYER_ID } from "./behaviorIds";
 import { bindingLabel } from "./bindingLabel";
 
 const key = { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 4095 } };
@@ -43,5 +45,36 @@ describe("bindingLabel", () => {
 
   it("tells when the firmware lacks the behavior", () => {
     expect(label(8)).toBe("Unknown output");
+  });
+
+  it("names the tap and the hold of a dual-function output", () => {
+    const real = {
+      ...behaviors,
+      [KEY_PRESS_ID]: {
+        id: KEY_PRESS_ID,
+        displayName: "Key Press",
+        metadata: [{ param1: [key], param2: [] }],
+      },
+      [MOMENTARY_LAYER_ID]: {
+        id: MOMENTARY_LAYER_ID,
+        displayName: "Momentary Layer",
+        metadata: [{ param1: [{ name: "Layer", layerId: {} }], param2: [] }],
+      },
+    };
+    const inSlot = {
+      tap: { behaviorId: KEY_PRESS_ID, param1: 0x02070004, param2: 0 },
+      hold: { behaviorId: 3, param1: 3, param2: 2 },
+    };
+    const keys = { slots: [inSlot, undefined], refusedIds: [] };
+    const dualLabel = (output: KeyOutput) =>
+      bindingLabel(output, real, layers, keys);
+
+    expect(
+      dualLabel({ behaviorId: LAYER_TAP_ID, param1: 5, param2: 0x070004 })
+    ).toBe("Tap A, hold Nav");
+    expect(dualLabel(slotBinding(0))).toBe(
+      "Tap L Shift + A, hold Bluetooth Select 2"
+    );
+    expect(dualLabel(inSlot)).toBe("Tap L Shift + A, hold Bluetooth Select 2");
   });
 });
