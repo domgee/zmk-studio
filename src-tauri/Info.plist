@@ -4,5 +4,9 @@
 <dict>
   <key>NSBluetoothAlwaysUsageDescription</key>
   <string>Request bluetooth access for wireless access for config</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>ZMK Studio copies firmware to the keyboard's bootloader drive.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>ZMK Studio keeps keyboard backups in the Documents folder.</string>
 </dict>
 </plist>
