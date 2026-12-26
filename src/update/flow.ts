@@ -14,6 +14,8 @@ const DRIVE_OWNER_TIMEOUT_MS = 10_000;
 const DRIVE_APPEARS_TIMEOUT_MS = 15_000;
 const DRIVE_GONE_TIMEOUT_MS = 10_000;
 const DRIVE_GONE_AFTER_FAILURE_TIMEOUT_MS = 5000;
+// The copy reports its progress several times a second
+const COPY_STALLED_TIMEOUT_MS = 60_000;
 const HALF_BACK_TIMEOUT_MS = 30_000;
 // Without a gap, connected can come from the cable between the halves and proves nothing
 const CONNECTED_WITHOUT_GAP_MS = 10_000;
@@ -54,6 +56,8 @@ export interface Run {
   results: Record<number, HalfResult>;
   // The halves whose firmware may not work after a copy that failed or could not be confirmed
   unsure: number[];
+  // The halves that got a restart command, so they can be in their bootloader
+  restarted: number[];
   backup?: { path: string; complete: boolean };
 }
 
@@ -74,6 +78,8 @@ export type RetryReason =
   | { kind: "rejected"; text: string }
   | { kind: "interrupted"; percent: number; text: string }
   | { kind: "end_failed" }
+  // The copy gave no sign for a long time
+  | { kind: "stalled" }
   | { kind: "still_there" };
 
 type Phase =
@@ -87,6 +93,7 @@ type Phase =
   | {
       phase: "enter";
       run: Run;
+      // When it was first asked whom the drive belongs to
       since: number;
       // Begin with the half whose drive is there, when there is one such half
       pickFirst: boolean;
@@ -94,7 +101,14 @@ type Phase =
       driveId?: string;
     }
   | { phase: "foreign"; run: Run }
-  | { phase: "restarting"; run: Run; since: number }
+  | {
+      phase: "restarting";
+      run: Run;
+      since: number;
+      // Whether the keyboard took the command, or the request ended without an answer
+      isAnswered: boolean;
+      problem?: DriveProblem;
+    }
   | {
       phase: "wait_drive";
       run: Run;
@@ -107,7 +121,6 @@ type Phase =
   | {
       phase: "wait_gone";
       run: Run;
-      since: number;
       // Undefined when the last write failed
       copied?: { synced: boolean };
     }
@@ -145,8 +158,10 @@ export type EffectResult =
   | { type: "backupFailed"; reason: string }
   // The drives by half. A half without an entry has none
   | { type: "scanned"; drives: Record<number, HalfDrive | undefined> }
-  // Without halves the keyboard gave no answer, and the connection is closed
+  // Without halves the connection is closed
   | { type: "infoRead"; halves?: HalfInfo[] }
+  // The keyboard answered with an error, so it is there and nothing is known about its halves
+  | { type: "infoFailed" }
   | { type: "restartAnswered"; answer: "sent" | "none" | "locked" | "refused" }
   | { type: "progress"; written: number; total: number }
   | {
@@ -154,7 +169,8 @@ export type EffectResult =
       result: FirmwareWriteResult | { status: "rejected"; text: string };
     }
   | { type: "reconnected"; firmware?: FirmwareIdentity }
-  | { type: "reconnectFailed" };
+  // The time of the phase is over, also when something else has not answered
+  | { type: "expired" };
 
 export type FlowEvent =
   | { type: "open"; mode: UpdateMode }
@@ -180,9 +196,13 @@ export type FlowEffect =
   | { kind: "write"; half: number; driveId: string }
   // Close the connection on purpose
   | { kind: "disconnect" }
-  | { kind: "reconnect"; timeoutMs: number }
+  // Try until the phase ends
+  | { kind: "reconnect" }
+  // Tell when this time is over. A later one in the same phase replaces it
+  | { kind: "expire"; delayMs: number }
   | { kind: "tellLost" }
-  | { kind: "tellStopped"; run: Run };
+  | { kind: "tellStopped"; run: Run }
+  | { kind: "tellInBootloader"; run: Run; half: number };
 
 export interface FlowContext {
   // In milliseconds
@@ -220,6 +240,11 @@ const withResult = (run: Run, result: HalfResult): Run => ({
   results: { ...run.results, [currentHalf(run)]: result },
 });
 
+const withoutRestart = (run: Run): Run => ({
+  ...run,
+  restarted: run.restarted.filter((id) => id !== currentHalf(run)),
+});
+
 const withUnsure = (run: Run): Run => ({
   ...run,
   unsure: [...new Set([...run.unsure, currentHalf(run)])],
@@ -248,6 +273,7 @@ function createRun(plan: Plan): Run {
       ])
     ),
     unsure: [],
+    restarted: [],
   };
 }
 
@@ -271,27 +297,16 @@ const waitForDrive = (
     { kind: "scan", delayMs: SCAN_INTERVAL_MS },
   ]);
 
-// The half that talks to the app is in its bootloader when it is written, so its connection cannot be alive
-const write = (state: FlowState, run: Run, driveId: string) => {
-  const closes = run.connected && isAppHalf(run);
-
-  return go(
-    state,
-    {
-      phase: "writing",
-      run: { ...run, connected: run.connected && !closes },
-      percent: 0,
-    },
-    [
-      ...(closes ? [{ kind: "disconnect" } as const] : []),
-      { kind: "write", half: currentHalf(run), driveId },
-    ]
-  );
-};
+const write = (state: FlowState, run: Run, driveId: string) =>
+  go(state, { phase: "writing", run, percent: 0 }, [
+    { kind: "write", half: currentHalf(run), driveId },
+    { kind: "expire", delayMs: COPY_STALLED_TIMEOUT_MS },
+  ]);
 
 const startReconnect = (state: FlowState, run: Run) =>
   go(state, { phase: "reconnect", run }, [
-    { kind: "reconnect", timeoutMs: RECONNECT_TIMEOUT_MS },
+    { kind: "reconnect" },
+    { kind: "expire", delayMs: RECONNECT_TIMEOUT_MS },
   ]);
 
 // Go on after the current half
@@ -309,6 +324,11 @@ function next(state: FlowState, run: Run, context: FlowContext): FlowStep {
 
 const close = (state: FlowState, effects: FlowEffect[] = []) =>
   go(state, { phase: "closed" }, effects);
+
+const tellInBootloader = (run: Run): FlowEffect[] =>
+  run.restarted
+    .filter((id) => !isStarted(run.results[id]))
+    .map((half) => ({ kind: "tellInBootloader", run, half }));
 
 function cancel(state: FlowState): FlowStep {
   switch (state.phase) {
@@ -330,6 +350,7 @@ function cancel(state: FlowState): FlowStep {
         ...(hasCopies(state.run)
           ? [{ kind: "tellStopped", run: state.run } as const]
           : []),
+        ...tellInBootloader(state.run),
       ]);
   }
 }
@@ -425,10 +446,18 @@ type Drives = Record<number, HalfDrive | undefined>;
 
 const isThere = (drive: HalfDrive | undefined) => drive?.status === "one";
 
+const problemOf = (drive: HalfDrive | undefined): DriveProblem | undefined =>
+  drive?.status === "two" ||
+  drive?.status === "foreign" ||
+  drive?.status === "unreadable"
+    ? drive.status
+    : undefined;
+
 // Take the drive of the half. With a connection, read first which halves are running
 function scannedOnEnter(
   state: FlowState & { phase: "enter" },
-  drives: Drives
+  drives: Drives,
+  { now }: FlowContext
 ): FlowStep {
   const found = state.run.queue.filter((id) => isThere(drives[id]));
   const run =
@@ -449,7 +478,7 @@ function scannedOnEnter(
   const driveId = drive?.driveId ?? undefined;
   if (run.connected) {
     return [
-      { ...state, run, driveId, pickFirst: false },
+      { ...state, run, driveId, pickFirst: false, since: now },
       [{ kind: "readInfo", delayMs: 0 }],
     ];
   }
@@ -462,9 +491,10 @@ function scannedOnEnter(
 function infoOnEnter(
   state: FlowState & { phase: "enter" },
   halves: HalfInfo[] | undefined,
-  { now }: FlowContext
+  context: FlowContext
 ): FlowStep {
   const { driveId } = state;
+  const { now } = context;
   const run = { ...state.run, connected: !!halves };
   const half = halves?.find((h) => h.id === currentHalf(run));
 
@@ -472,16 +502,9 @@ function infoOnEnter(
     // The half that answers is running, whatever the list says
     const isFree = !halves || (half && !half.connected && !isAppHalf(run));
 
-    if (isFree) {
-      return write(state, run, driveId);
-    }
-
-    return now - state.since >= DRIVE_OWNER_TIMEOUT_MS
-      ? go(state, { phase: "foreign", run })
-      : [
-          { ...state, run },
-          [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }],
-        ];
+    return isFree
+      ? write(state, run, driveId)
+      : askOwnerAgain(state, run, context);
   }
 
   if (!halves) {
@@ -501,45 +524,74 @@ function infoOnEnter(
     return waitForDrive(state, run, "no_usb");
   }
 
-  return go(state, { phase: "restarting", run, since: now }, [
-    { kind: "restart", half: half.id },
-    { kind: "scan", delayMs: SCAN_INTERVAL_MS },
-  ]);
+  const restarted = [...withoutRestart(run).restarted, half.id];
+
+  return go(
+    state,
+    {
+      phase: "restarting",
+      run: { ...run, restarted },
+      since: now,
+      isAnswered: false,
+    },
+    [
+      { kind: "restart", half: half.id },
+      { kind: "scan", delayMs: SCAN_INTERVAL_MS },
+      { kind: "expire", delayMs: DRIVE_APPEARS_TIMEOUT_MS },
+    ]
+  );
 }
+
+// Ask again whom the drive belongs to, until the time is over
+const askOwnerAgain = (
+  state: FlowState & { phase: "enter" },
+  run: Run,
+  { now }: FlowContext
+): FlowStep =>
+  now - state.since >= DRIVE_OWNER_TIMEOUT_MS
+    ? go(state, { phase: "foreign", run })
+    : [{ ...state, run }, [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }]];
+
+// An error shows that the keyboard is there, so a drive can belong to another one
+const infoFailedOnEnter = (
+  state: FlowState & { phase: "enter" },
+  context: FlowContext
+): FlowStep =>
+  state.driveId === undefined
+    ? waitForDrive(state, state.run, "refused")
+    : askOwnerAgain(state, state.run, context);
 
 function scannedOnRestart(
   state: FlowState & { phase: "restarting" },
   drives: Drives,
-  { now }: FlowContext
+  context: FlowContext
 ): FlowStep {
   const { run } = state;
   const drive = drives[currentHalf(run)];
 
-  // Take the drive without a check, since the app has just restarted this half
-  if (isThere(drive) && drive?.driveId) {
+  switch (drive?.status) {
+    case "permission_denied":
+      return go(state, { phase: "retry", run, reason: { kind: drive.status } });
+    case "two":
+      return waitForDrive(state, run, "no_drive", drive.status);
+  }
+
+  // A scan can take longer than the time for the drive, and its timer can come after it
+  if (context.now - state.since >= DRIVE_APPEARS_TIMEOUT_MS) {
+    return isThere(drive)
+      ? enter(state, run, context)
+      : waitForDrive(state, run, "no_drive", problemOf(drive));
+  }
+
+  // Take the drive without a check only when the app has just restarted this half
+  if (state.isAnswered && isThere(drive) && drive?.driveId) {
     return write(state, run, drive.driveId);
   }
 
-  if (drive?.status === "permission_denied") {
-    return go(state, { phase: "retry", run, reason: { kind: drive.status } });
-  }
-
-  if (drive?.status === "two") {
-    return waitForDrive(state, run, "no_drive", drive.status);
-  }
-
-  if (now - state.since < DRIVE_APPEARS_TIMEOUT_MS) {
-    return [state, [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }]];
-  }
-
-  return waitForDrive(
-    state,
-    run,
-    "no_drive",
-    drive?.status === "foreign" || drive?.status === "unreadable"
-      ? drive.status
-      : undefined
-  );
+  return [
+    { ...state, problem: problemOf(drive) },
+    [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }],
+  ];
 }
 
 function restartAnswered(
@@ -549,16 +601,16 @@ function restartAnswered(
   const { run } = state;
 
   if (answer === "locked" || answer === "refused") {
-    return waitForDrive(state, run, answer);
+    return waitForDrive(state, withoutRestart(run), answer);
   }
 
   // Wait for the drive. A lost answer is no failure, since the half can have restarted before it was sent
   return run.connected && isAppHalf(run)
     ? [
-        { ...state, run: { ...run, connected: false } },
+        { ...state, isAnswered: true, run: { ...run, connected: false } },
         [{ kind: "disconnect" }],
       ]
-    : [state, []];
+    : [{ ...state, isAnswered: true }, []];
 }
 
 function scannedOnWaitDrive(
@@ -579,7 +631,7 @@ function scannedOnWaitDrive(
   return [
     {
       ...state,
-      problem: drive?.status === "none" ? undefined : drive?.status,
+      problem: problemOf(drive),
       otherHalf: run.queue.slice(1).find((id) => isThere(drives[id])),
     },
     [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }],
@@ -591,13 +643,19 @@ const percentOf = (written: number, total: number) =>
 
 function written(
   state: FlowState & { phase: "writing" },
-  result: FirmwareWriteResult | { status: "rejected"; text: string },
-  { now }: FlowContext
+  result: FirmwareWriteResult | { status: "rejected"; text: string }
 ): FlowStep {
   const { run } = state;
+  // The app cannot be left here, so end this also when no scan answers
   const waitGone = (copied?: { synced: boolean }) =>
-    go(state, { phase: "wait_gone", run, since: now, copied }, [
+    go(state, { phase: "wait_gone", run, copied }, [
       { kind: "scan", delayMs: SCAN_INTERVAL_MS },
+      {
+        kind: "expire",
+        delayMs: copied
+          ? DRIVE_GONE_TIMEOUT_MS
+          : DRIVE_GONE_AFTER_FAILURE_TIMEOUT_MS,
+      },
     ]);
   const retry = (reason: RetryReason, after = run) =>
     go(state, { phase: "retry", run: after, reason });
@@ -625,6 +683,17 @@ function written(
   }
 }
 
+// Give up on a copy whose end is not known
+const retryUnconfirmed = (
+  state: FlowState & { run: Run },
+  reason: RetryReason
+) =>
+  go(state, {
+    phase: "retry",
+    run: withUnsure(withResult(state.run, { kind: "unconfirmed" })),
+    reason,
+  });
+
 function scannedOnWaitGone(
   state: FlowState & { phase: "wait_gone" },
   drives: Drives,
@@ -632,31 +701,18 @@ function scannedOnWaitGone(
 ): FlowStep {
   const { copied, run } = state;
   const status = drives[currentHalf(run)]?.status ?? "none";
-  const unconfirmed = withUnsure(withResult(run, { kind: "unconfirmed" }));
 
   if (status === "permission_denied") {
-    return go(state, {
-      phase: "retry",
-      run: unconfirmed,
-      reason: { kind: status },
-    });
+    return retryUnconfirmed(state, { kind: status });
   }
 
   if (status !== "none") {
-    const limit = copied
-      ? DRIVE_GONE_TIMEOUT_MS
-      : DRIVE_GONE_AFTER_FAILURE_TIMEOUT_MS;
-
-    return context.now - state.since >= limit
-      ? go(state, {
-          phase: "retry",
-          run: unconfirmed,
-          reason: { kind: copied ? "still_there" : "end_failed" },
-        })
-      : [state, [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }]];
+    return [state, [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }]];
   }
 
   if (!copied) {
+    const unconfirmed = withUnsure(withResult(run, { kind: "unconfirmed" }));
+
     // The version settles it for the half that reports one, but a rescue does not connect
     return isAppHalf(run) && run.plan.mode === "normal"
       ? next(state, unconfirmed, context)
@@ -684,15 +740,13 @@ function infoOnWaitBack(
   context: FlowContext
 ): FlowStep {
   const run = { ...state.run, connected: !!halves };
-  const waited = context.now - state.since;
 
   if (!halves) {
     return go(state, { phase: "ask_back", run });
   }
 
-  const isConnected = halves.some(
-    (h) => h.id === currentHalf(run) && h.connected
-  );
+  // A half that is missing in the list is neither connected nor a gap
+  const isConnected = halves.find((h) => h.id === currentHalf(run))?.connected;
 
   if (isConnected && state.sawGap) {
     const result = run.results[currentHalf(run)];
@@ -706,18 +760,25 @@ function infoOnWaitBack(
     );
   }
 
-  if (isConnected && waited >= CONNECTED_WITHOUT_GAP_MS) {
+  if (isConnected && context.now - state.since >= CONNECTED_WITHOUT_GAP_MS) {
     return next(state, run, context);
   }
 
-  if (!isConnected && waited >= HALF_BACK_TIMEOUT_MS) {
-    return go(state, { phase: "ask_back", run });
-  }
+  return isConnected
+    ? [state, [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }]]
+    : waitOnForHalf(
+        { ...state, sawGap: state.sawGap || isConnected === false },
+        context
+      );
+}
 
-  return [
-    { ...state, run, sawGap: state.sawGap || !isConnected },
-    [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }],
-  ];
+function waitOnForHalf(
+  state: FlowState & { phase: "wait_back" },
+  { now }: FlowContext
+): FlowStep {
+  return now - state.since >= HALF_BACK_TIMEOUT_MS
+    ? go(state, { phase: "ask_back", run: state.run })
+    : [state, [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }]];
 }
 
 function reconnected(
@@ -793,9 +854,11 @@ function resultOf(
     case "enter":
       switch (event.type) {
         case "scanned":
-          return scannedOnEnter(state, event.drives);
+          return scannedOnEnter(state, event.drives, context);
         case "infoRead":
           return infoOnEnter(state, event.halves, context);
+        case "infoFailed":
+          return infoFailedOnEnter(state, context);
       }
       break;
 
@@ -805,6 +868,8 @@ function resultOf(
           return scannedOnRestart(state, event.drives, context);
         case "restartAnswered":
           return restartAnswered(state, event.answer);
+        case "expired":
+          return waitForDrive(state, state.run, "no_drive", state.problem);
       }
       break;
 
@@ -819,22 +884,32 @@ function resultOf(
         case "progress":
           return [
             { ...state, percent: percentOf(event.written, event.total) },
-            [],
+            [{ kind: "expire", delayMs: COPY_STALLED_TIMEOUT_MS }],
           ];
         case "written":
-          return written(state, event.result, context);
+          return written(state, event.result);
+        case "expired":
+          return retryUnconfirmed(state, { kind: "stalled" });
       }
       break;
 
     case "wait_gone":
-      if (event.type === "scanned") {
-        return scannedOnWaitGone(state, event.drives, context);
+      switch (event.type) {
+        case "scanned":
+          return scannedOnWaitGone(state, event.drives, context);
+        case "expired":
+          return retryUnconfirmed(state, {
+            kind: state.copied ? "still_there" : "end_failed",
+          });
       }
       break;
 
     case "wait_back":
-      if (event.type === "infoRead") {
-        return infoOnWaitBack(state, event.halves, context);
+      switch (event.type) {
+        case "infoRead":
+          return infoOnWaitBack(state, event.halves, context);
+        case "infoFailed":
+          return waitOnForHalf(state, context);
       }
       break;
 
@@ -842,12 +917,13 @@ function resultOf(
       switch (event.type) {
         case "reconnected":
           return reconnected(state, event.firmware);
-        case "reconnectFailed":
-          return go(state, {
-            phase: "failed",
-            run: state.run,
-            reason: { kind: "timeout" },
-          });
+        case "expired":
+          // End the attempt that is still running
+          return go(
+            state,
+            { phase: "failed", run: state.run, reason: { kind: "timeout" } },
+            [{ kind: "disconnect" }]
+          );
       }
       break;
   }

@@ -21,13 +21,15 @@ export interface BackupFile extends Omit<SavedBackup, "path"> {
 // Read a backup from the keyboard. Nothing after this needs the keyboard
 export async function makeBackup(
   conn: RpcConnection,
-  reason: BackupReason
+  reason: BackupReason,
+  signal?: AbortSignal
 ): Promise<BackupFile> {
-  const backup = await readBackup(conn, {
+  const about = {
     createdAt: new Date(),
     reason,
     appVersion: await getVersion(),
-  });
+  };
+  const backup = await readBackup(conn, about, signal);
 
   return {
     name: backupName(backup),

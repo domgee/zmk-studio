@@ -137,11 +137,17 @@ describe.each(actions)("the guard on $kind $half", (action) => {
     expect(guard.getState()).toEqual({ phase: "idle" });
   });
 
-  it("goes on without a request when the changes are left on the keyboard", async () => {
+  it("goes on without a request when the changes are left on the keyboard, except for an update", async () => {
     const { guard, log } = setUp();
 
     await guard.request(action);
     await guard.choose("leave");
+
+    if (action.kind === "update") {
+      expect(log).toEqual(["commit", "hold", "idle", "ask"]);
+      expect(guard.getState()).toEqual({ phase: "asking", action });
+      return;
+    }
 
     expect(log).toEqual([
       "commit",

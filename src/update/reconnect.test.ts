@@ -12,7 +12,7 @@ const LAST = {
 
 // Tell when an attempt starts and ends, so overlaps show
 let log: string[];
-let isStopped: boolean;
+let abort: AbortController;
 
 const factory = (
   label: string,
@@ -45,11 +45,7 @@ function start(
 
   return {
     open,
-    found: reconnect(LAST, 60_000, {
-      transports,
-      open,
-      isStopped: () => isStopped,
-    }),
+    found: reconnect(LAST, { transports, open, signal: abort.signal }),
   };
 }
 
@@ -58,7 +54,7 @@ describe("reconnect", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => {});
     log = [];
-    isStopped = false;
+    abort = new AbortController();
   });
 
   afterEach(() => {
@@ -107,21 +103,35 @@ describe("reconnect", () => {
     expect(await found).toBe("ok");
   });
 
-  it("gives up after the time", async () => {
+  it("ends at once between two rounds when it is stopped", async () => {
     const { found, open } = start(
       [factory("USB", () => [LAST.device])],
       () => undefined
     );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(open).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(63_000);
+    abort.abort();
 
     expect(await found).toBeUndefined();
-    const attempts = open.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(open).toHaveBeenCalledTimes(attempts);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("closes a connection that opens after a Cancel, and does not go on", async () => {
+  it("does not connect when a list answers after it is stopped", async () => {
+    let answer!: (devices: AvailableDevice[]) => void;
+    const usb = factory("USB", () => []);
+    usb.pick_and_connect.list = () => new Promise((r) => (answer = r));
+    const { found } = start([usb], () => "ok");
+    await vi.advanceTimersByTimeAsync(0);
+
+    abort.abort();
+    answer([LAST.device]);
+
+    expect(await found).toBeUndefined();
+    expect(log).toEqual([]);
+  });
+
+  it("closes a connection that opens after it is stopped, and does not go on", async () => {
     let finish!: (t: RpcTransport) => void;
     const usb = factory("USB", () => [LAST.device]);
     usb.pick_and_connect.connect = () => new Promise((r) => (finish = r));
@@ -131,7 +141,7 @@ describe("reconnect", () => {
       abortController: new AbortController(),
     } as RpcTransport;
 
-    isStopped = true;
+    abort.abort();
     finish(late);
 
     expect(await found).toBeUndefined();

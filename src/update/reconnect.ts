@@ -21,13 +21,23 @@ export interface ReconnectDeps<T> {
     factory: TransportFactory,
     device: AvailableDevice
   ) => Promise<T | undefined>;
-  // Tell whether the user has stopped waiting
-  isStopped: () => boolean;
+  // Abort this when nobody waits anymore
+  signal: AbortSignal;
 }
 
 type Candidate = [TransportFactory, AvailableDevice];
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Wait for the time, or until the signal is aborted
+const wait = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", end);
+      resolve();
+    };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener("abort", end);
+  });
 
 // List the devices that can be the keyboard, with the one used before first
 async function listCandidates(
@@ -57,25 +67,22 @@ async function listCandidates(
   ];
 }
 
-// Look for the keyboard and connect to it, one attempt at a time. Get undefined when it does not come back in time
+// Look for the keyboard and connect to it, one attempt at a time, until the signal is aborted. Get undefined then.
+// A list or a connect that answers after that has no effect
 export async function reconnect<T>(
   last: LastConnection,
-  timeoutMs: number,
-  { transports, open, isStopped }: ReconnectDeps<T>
+  { transports, open, signal }: ReconnectDeps<T>
 ): Promise<T | undefined> {
-  const deadline = Date.now() + timeoutMs;
-  const isOver = () => isStopped() || Date.now() >= deadline;
-
-  while (!isOver()) {
+  while (!signal.aborted) {
     for (const [factory, device] of await listCandidates(last, transports)) {
-      if (isOver()) {
+      if (signal.aborted) {
         return undefined;
       }
 
       try {
         const transport = await factory.pick_and_connect.connect(device);
 
-        if (isStopped()) {
+        if (signal.aborted) {
           transport.abortController.abort("Stopped");
           return undefined;
         }
@@ -90,7 +97,7 @@ export async function reconnect<T>(
       }
     }
 
-    await wait(ROUND_INTERVAL_MS);
+    await wait(ROUND_INTERVAL_MS, signal);
   }
 
   return undefined;

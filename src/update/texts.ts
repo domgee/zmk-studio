@@ -18,7 +18,8 @@ import type { FirmwareComparison } from "./version";
 export const WAIT_FOR_COPY_TEXT =
   "The firmware copy is running. Wait until it is done.";
 
-export const UPDATE_LOST_TEXT = "The connection was lost. Nothing was changed.";
+export const UPDATE_LOST_TEXT =
+  "The connection was lost. No firmware was copied.";
 
 export const BACKUP_UNSUPPORTED_TEXT =
   "The firmware on the keyboard cannot make one yet.";
@@ -97,12 +98,15 @@ function resultText(result: HalfResult, target: FirmwareIdentity): string {
     case "already_current":
       return "already had this version.";
     case "copied":
-      if (result.connectedAgain) {
-        return "copied completely, connected again.";
+      if (result.synced) {
+        return result.connectedAgain
+          ? "copied completely, connected again."
+          : "copied completely.";
       }
 
-      return result.synced
-        ? "copied completely."
+      // A cable between the halves can fake the gap, so do not call this one complete
+      return result.connectedAgain
+        ? "copied, connected again."
         : "copied, but the drive did not confirm the end. If the half does not work, run the update again.";
     case "stopped":
       return "the copy stopped before the end. The half needs a full copy.";
@@ -122,6 +126,9 @@ export const resultLines = ({ plan, results }: Run): string[] =>
 
 export const stoppedText = (run: Run) =>
   ["Update stopped.", ...resultLines(run), "Run the update again."].join(" ");
+
+export const inBootloaderText = ({ plan }: Run, half: number) =>
+  `The ${halfName(plan.board, half)} half may still be in its bootloader. Switch it off and on again.`;
 
 // Tell how to start the bootloader by hand
 function waysText(run: Run, { id, firmwareKeys, bootloaderKeys }: BoardHalf) {
@@ -200,6 +207,8 @@ function retryText(
       return `The copy to the ${name} half stopped at ${reason.percent} %: ${trimEnd(reason.text)}. ${needsFullCopy}`;
     case "end_failed":
       return `The copy to the ${name} half stopped at the end. ${needsFullCopy}`;
+    case "stalled":
+      return `The copy to the ${name} half does not go on. ${needsFullCopy}`;
     case "still_there":
       return `The ${name} half did not restart after the copy. Choose Try again to copy once more.`;
   }

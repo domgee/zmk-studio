@@ -31,7 +31,12 @@ import {
 } from "./flow";
 import { type LastConnection, reconnect } from "./reconnect";
 import { describeStart } from "./startScreen";
-import { stoppedText, UPDATE_LOST_TEXT, WAIT_FOR_COPY_TEXT } from "./texts";
+import {
+  inBootloaderText,
+  stoppedText,
+  UPDATE_LOST_TEXT,
+  WAIT_FOR_COPY_TEXT,
+} from "./texts";
 import { useStartChoices } from "./useStartChoices";
 
 // The keyboard of a connection, and how the app reached it
@@ -121,7 +126,7 @@ export function useBoards(): BoardFirmware[] {
 // Run the firmware update. Ask flow.ts what to do, carry it out and tell it what came of it
 export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
   const { conn, keyboard, settingsInfo } = deps;
-  const { notify } = useNotices();
+  const { notify, dismiss } = useNotices();
   const choices = useStartChoices(boards);
 
   const latest = useRef(deps);
@@ -131,6 +136,11 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
   // Know the state before React has rendered it
   const current = useRef<FlowState>(CLOSED);
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const expiry = useRef<ReturnType<typeof setTimeout> | undefined>();
+  // Aborted when the phase it began in ends
+  const phaseAbort = useRef(new AbortController());
+  // What the last update left behind for the user
+  const endTexts = useRef<string[]>([]);
   const [scan] = useState(createScanner);
   // The connection of the running update, and the keyboard it began with
   const flowConn = useRef<RpcConnection | null>(null);
@@ -138,10 +148,23 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
   const keepHold = useKept();
   const keepBlock = useKept();
 
-  const stopTimers = useCallback(() => {
+  const endPhase = useCallback(() => {
     timers.current.forEach(clearTimeout);
     timers.current.clear();
+    clearTimeout(expiry.current);
+    phaseAbort.current.abort();
+    phaseAbort.current = new AbortController();
   }, []);
+
+  const tellEnd = (text: string) => {
+    endTexts.current.push(text);
+    notify(text);
+  };
+
+  const clearEndTexts = () => {
+    endTexts.current.forEach(dismiss);
+    endTexts.current = [];
+  };
 
   const closeConnection = () => {
     flowConn.current = null;
@@ -150,27 +173,26 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
 
   // Use the connection when the version of the keyboard can be read on it
   const connectAgain = async (
-    timeoutMs: number,
-    isStopped: () => boolean
-  ): Promise<EffectResult> => {
+    signal: AbortSignal
+  ): Promise<EffectResult | undefined> => {
     const last = flowKeyboard.current;
     if (!last) {
-      return { type: "reconnectFailed" };
+      return undefined;
     }
 
-    const found = await reconnect(last, timeoutMs, {
+    const found = await reconnect(last, {
       transports: latest.current.transports,
-      isStopped,
+      signal,
       open: async (transport, factory, device) => {
         const { connect } = latest.current;
         const rpc = await connect(transport, factory, device, last.serial);
-        if (!rpc || isStopped()) {
+        if (!rpc || signal.aborted) {
           return undefined;
         }
 
         const info = await readInfoFast(rpc).catch(() => undefined);
         // Leave a connection alone that belongs to what the user did after a Cancel
-        if (isStopped()) {
+        if (signal.aborted) {
           return undefined;
         }
 
@@ -184,9 +206,7 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
       },
     });
 
-    return found
-      ? { type: "reconnected", firmware: found.firmware }
-      : { type: "reconnectFailed" };
+    return found && { type: "reconnected", firmware: found.firmware };
   };
 
   const dispatch = (event: FlowEvent) => {
@@ -198,7 +218,15 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
     }
 
     if (after.ticket !== before.ticket) {
-      stopTimers();
+      endPhase();
+
+      // Keep them while the dialog is only opened and closed
+      const ends =
+        after.phase === "done" || (after.phase === "closed" && "run" in before);
+
+      if (after.phase === "writing" || ends) {
+        clearEndTexts();
+      }
     }
 
     // Do these before any effect, so nothing gets in between
@@ -240,7 +268,10 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
         notify(UPDATE_LOST_TEXT);
         return;
       case "tellStopped":
-        notify(stoppedText(effect.run));
+        tellEnd(stoppedText(effect.run));
+        return;
+      case "tellInBootloader":
+        tellEnd(inBootloaderText(effect.run, effect.half));
         return;
       case "guard":
         latest.current.askGuard();
@@ -252,7 +283,14 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
         closeConnection();
         return;
       case "reconnect":
-        connectAgain(effect.timeoutMs, () => !isCurrent()).then(tell);
+        connectAgain(phaseAbort.current.signal).then(tell);
+        return;
+      case "expire":
+        clearTimeout(expiry.current);
+        expiry.current = setTimeout(
+          () => tell({ type: "expired" }),
+          effect.delayMs
+        );
         return;
     }
 
@@ -264,7 +302,7 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
 
     switch (effect.kind) {
       case "backup":
-        backUp(tell, isCurrent);
+        backUp(tell);
         return;
       case "scan":
         tellLater(effect.delayMs, () => scan(plan));
@@ -298,11 +336,9 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
     dispatch(isAlive ? event : { type: "connectionLost" });
   };
 
-  const backUp = async (
-    tell: (result: EffectResult) => void,
-    isCurrent: () => boolean
-  ) => {
+  const backUp = async (tell: (result: EffectResult) => void) => {
     const { ticket } = current.current;
+    const { signal } = phaseAbort.current;
     if (!flowConn.current) {
       dispatch({ type: "connectionLost" });
       return;
@@ -311,13 +347,11 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
     const result = await backUpForUpdate(
       flowConn.current,
       latest.current.settingsInfo,
-      () => {
-        tell({ type: "backupRead" });
-        return isCurrent();
-      }
+      signal,
+      () => tell({ type: "backupRead" })
     );
 
-    if (result && isCurrent()) {
+    if (result && !signal.aborted) {
       dispatchWhileConnected({ ...result, ticket });
     }
   };
@@ -330,7 +364,7 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
     }
   }, [conn]);
 
-  useEffect(() => stopTimers, [stopTimers]);
+  useEffect(() => endPhase, [endPhase]);
 
   const open = (mode: UpdateMode) => {
     if (current.current.phase !== "closed" || (mode === "normal" && !conn)) {

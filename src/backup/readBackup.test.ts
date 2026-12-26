@@ -55,6 +55,30 @@ describe("readBackup", () => {
     call_rpc.mockImplementation(keyboard.call);
   });
 
+  it("sends no further request after it is aborted, whichever one runs", async () => {
+    await read();
+    const total = keyboard.requests.length;
+
+    for (let sent = 1; sent < total; sent++) {
+      keyboard.requests.length = 0;
+      const abort = new AbortController();
+      call_rpc.mockImplementation((conn, req) => {
+        const answer = keyboard.call(conn, req);
+        if (call_rpc.mock.calls.length === sent) {
+          abort.abort();
+        }
+
+        return answer;
+      });
+      call_rpc.mockClear();
+
+      await expect(
+        readBackup(keyboard.conn, about, abort.signal)
+      ).rejects.toThrow("The backup was cancelled");
+      expect(call_rpc).toHaveBeenCalledTimes(sent);
+    }
+  });
+
   it("reads everything a restore and the file need", async () => {
     const backup = await read();
 

@@ -166,6 +166,11 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
       }
 
       if (choice === "leave") {
+        // An update restarts the keyboard, which would lose the changes
+        if (action.kind === "update") {
+          return;
+        }
+
         await proceed(action);
         return;
       }

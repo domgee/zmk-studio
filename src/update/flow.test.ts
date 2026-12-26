@@ -12,7 +12,13 @@ import {
   type Run,
   step,
 } from "./flow";
-import { flowLines, flowNotes, resultLines, stoppedText } from "./texts";
+import {
+  flowLines,
+  flowNotes,
+  inBootloaderText,
+  resultLines,
+  stoppedText,
+} from "./texts";
 
 const MAIN = 0;
 const SIDE = 1;
@@ -92,7 +98,14 @@ class Flow {
 
   // Have the current half in its bootloader with the copy running
   toWriting(half = SIDE) {
-    return this.scan().info(halves()).scan({ [half]: "one" });
+    return this.toRestarted().scan({ [half]: "one" });
+  }
+
+  // Have the keyboard take the restart command of the current half
+  toRestarted() {
+    return this.scan()
+      .info(halves())
+      .tell({ type: "restartAnswered", answer: "sent" });
   }
 
   // Copy the side half and see it come back
@@ -318,12 +331,72 @@ describe("looking for the half", () => {
     expect(f.run.connected).toBe(true);
   });
 
-  it("closes the connection when the drive of the app's half is there before the answer", () => {
-    const f = flow().toEnter().sideDone().toWriting(MAIN);
+  it("takes no drive before the keyboard has answered the restart", () => {
+    const f = flow().toEnter().scan().info(halves());
 
-    expect(f.state.phase).toBe("writing");
-    expect(f.kinds()).toEqual(["disconnect", "write"]);
+    f.scan({ [SIDE]: "one" });
+    expect(f.state.phase).toBe("restarting");
+    expect(f.writes()).toEqual([]);
+
+    f.tell({ type: "restartAnswered", answer: "none" }).scan({ [SIDE]: "one" });
+    expect(f.writes()).toEqual([[SIDE, "drive 1"]]);
   });
+
+  it.each(["locked", "refused"] as const)(
+    "asks whom a drive belongs to that shows up before the restart is %s",
+    (answer) => {
+      const f = flow()
+        .toEnter()
+        .scan()
+        .info(halves())
+        .scan({ [SIDE]: "one" });
+
+      f.tell({ type: "restartAnswered", answer }).scan({ [SIDE]: "one" });
+      expect(f.state.phase).toBe("enter");
+      f.scan({ [SIDE]: "one" }).info(halves());
+      f.later(10_000).info(halves());
+
+      expect(f.state.phase).toBe("foreign");
+      expect(f.writes()).toEqual([]);
+    }
+  );
+
+  it("asks whom a drive belongs to when its scan took longer than 15 s", () => {
+    const f = flow().toEnter().toRestarted();
+
+    f.later(20_000).scan({ [SIDE]: "one" });
+
+    expect(f.state.phase).toBe("enter");
+    expect(f.writes()).toEqual([]);
+  });
+
+  it("stops at once for two drives of the half that restarts", () => {
+    const f = flow()
+      .toEnter()
+      .toRestarted()
+      .scan({ [SIDE]: "two" });
+
+    expect(f.state).toMatchObject({ phase: "wait_drive", problem: "two" });
+  });
+
+  it.each(["foreign", "unreadable"] as const)(
+    "waits for a drive that is %s, and tells about it after 15 s",
+    (status) => {
+      const f = flow()
+        .toEnter()
+        .toRestarted()
+        .scan({ [SIDE]: status });
+      expect(f.state.phase).toBe("restarting");
+
+      f.tell({ type: "expired" });
+
+      expect(f.state).toMatchObject({
+        phase: "wait_drive",
+        reason: "no_drive",
+        problem: status,
+      });
+    }
+  );
 
   it.each([
     [
@@ -358,10 +431,12 @@ describe("looking for the half", () => {
 
   it("asks for the cable when no drive shows up in 15 s", () => {
     const f = flow().toEnter().scan().info(halves());
+    expect(f.last).toContainEqual({ kind: "expire", delayMs: 15_000 });
     f.later(14_000).scan();
     expect(f.state.phase).toBe("restarting");
 
-    f.later(1000).scan();
+    // No scan has to answer for this
+    f.tell({ type: "expired" });
 
     expect(f.state.phase).toBe("wait_drive");
     expect(f.text).toBe(
@@ -400,6 +475,13 @@ describe("looking for the half", () => {
     expect(f.text).toBe(
       "Connect the side half to this Mac with a USB cable. Press C. If that does nothing: Hold D and switch the side half on."
     );
+  });
+
+  it("treats an error of the keyboard like a refused restart", () => {
+    const f = flow().toEnter().scan().tell({ type: "infoFailed" });
+
+    expect(f.state).toMatchObject({ phase: "wait_drive", reason: "refused" });
+    expect(f.run.connected).toBe(true);
   });
 
   it("does not stop when the connection is lost", () => {
@@ -528,6 +610,36 @@ describe("a drive that is there while the half is listed as running", () => {
     expect(f.writes()).toEqual([[SIDE, "drive 1"]]);
   });
 
+  it("is not written when the keyboard answers with an error", () => {
+    const f = flow()
+      .toEnter()
+      .scan({ [SIDE]: "one" });
+
+    for (let i = 0; i < 5; i++) {
+      f.tell({ type: "infoFailed" });
+      expect(f.last).toEqual([{ kind: "readInfo", delayMs: 2000 }]);
+      f.later(2000);
+    }
+    f.tell({ type: "infoFailed" });
+
+    expect(f.state.phase).toBe("foreign");
+    expect(f.run.connected).toBe(true);
+    expect(f.writes()).toEqual([]);
+  });
+
+  it("gets its 10 s also after a slow scan", () => {
+    const f = flow()
+      .toEnter()
+      .later(30_000)
+      .scan({ [SIDE]: "one" });
+
+    f.info(halves());
+
+    expect(f.state.phase).toBe("enter");
+    f.later(2000).info(halves({ side: false }));
+    expect(f.writes()).toEqual([[SIDE, "drive 1"]]);
+  });
+
   it("is written once there is no connection", () => {
     const f = flow().toEnter().scan({ [SIDE]: "one" });
 
@@ -598,7 +710,7 @@ describe("the copy", () => {
 
     // Say nothing about a stopped update, since no half was touched
     f.send({ type: "cancel" });
-    expect(f.last).toEqual([]);
+    expect(f.kinds()).toEqual(["tellInBootloader"]);
   });
 
   it("waits for Try again after it was interrupted, also with the drive still there", () => {
@@ -623,10 +735,11 @@ describe("the copy", () => {
 
   it("asks to copy again when the drive stays", () => {
     const f = flow().toEnter().toWriting().written(COMPLETE);
-    f.later(9000).scan({ [SIDE]: "unreadable" });
+    expect(f.last).toContainEqual({ kind: "expire", delayMs: 10_000 });
+    f.scan({ [SIDE]: "unreadable" });
     expect(f.state.phase).toBe("wait_gone");
 
-    f.later(1000).scan({ [SIDE]: "unreadable" });
+    f.tell({ type: "expired" });
 
     expect(f.text).toBe(
       "The side half did not restart after the copy. Choose Try again to copy once more."
@@ -640,10 +753,25 @@ describe("the copy", () => {
       .toWriting()
       .written({ status: "last_write_failed" });
 
-    f.later(5000).scan({ [SIDE]: "one" });
+    expect(f.last).toContainEqual({ kind: "expire", delayMs: 5000 });
+    f.scan({ [SIDE]: "one" }).tell({ type: "expired" });
 
     expect(f.state.phase).toBe("retry");
     expect(f.text).toMatch(/stopped at the end\. The half needs a full copy/);
+  });
+
+  it("gives up on a copy that gives no sign for a minute", () => {
+    const f = flow().toEnter().toWriting();
+    const expire = { kind: "expire", delayMs: 60_000 };
+    expect(f.last).toContainEqual(expire);
+    f.tell({ type: "progress", written: 1, total: 2 });
+    expect(f.last).toEqual([expire]);
+
+    f.tell({ type: "expired" });
+
+    expect(f.state.phase).toBe("retry");
+    expect(f.text).toMatch(/^The copy to the side half does not go on\./);
+    expect(resultLines(f.run)[0]).toMatch(/could not be confirmed/);
   });
 
   it("never calls a half copied when only the end failed", () => {
@@ -714,8 +842,23 @@ describe("a half that comes back", () => {
       "Side half: copied, but the drive did not confirm the end. If the half does not work, run the update again."
     );
 
-    const proven = copied(false).info(halves({ side: false })).info(halves());
-    expect(side(proven)).toBe("Side half: copied completely, connected again.");
+    // A cable between the halves can fake the gap
+    const seen = copied(false)
+      .info(halves({ side: false }))
+      .info(halves());
+    expect(side(seen)).toBe("Side half: copied, connected again.");
+  });
+
+  it.each<[string, (f: Flow) => Flow]>([
+    ["a list without it", (f) => f.info(halves().slice(0, 1))],
+    ["an error", (f) => f.tell({ type: "infoFailed" })],
+  ])("is not seen as gone by %s", (_name, answer) => {
+    const f = answer(copied()).info(halves());
+    expect(f.state).toMatchObject({ phase: "wait_back", sawGap: false });
+    expect(f.run.connected).toBe(true);
+
+    const never = answer(copied().later(30_000));
+    expect(never.state.phase).toBe("ask_back");
   });
 
   it.each<[string, (f: Flow) => Flow]>([
@@ -747,7 +890,10 @@ describe("the end", () => {
 
   it("checks the version of the app's half", () => {
     const f = toReconnect();
-    expect(f.last).toEqual([{ kind: "reconnect", timeoutMs: 60_000 }]);
+    expect(f.last).toEqual([
+      { kind: "reconnect" },
+      { kind: "expire", delayMs: 60_000 },
+    ]);
     expect(f.text).toBe(
       "Waiting for the keyboard… If you moved the cable, plug it into the main half again."
     );
@@ -775,14 +921,15 @@ describe("the end", () => {
   });
 
   it("can wait again for a keyboard that did not come back", () => {
-    const f = toReconnect().tell({ type: "reconnectFailed" });
+    const f = toReconnect().tell({ type: "expired" });
+    expect(f.kinds()).toEqual(["disconnect"]);
 
     expect(f.text).toBe(
       "The keyboard has not come back. Check that the main half is switched on, then connect. The app compares the version when it connects. Side half: copied completely, connected again. Main half: copied completely."
     );
 
     f.send({ type: "tryAgain" });
-    expect(f.kinds()).toEqual(["reconnect"]);
+    expect(f.kinds()).toEqual(["reconnect", "expire"]);
   });
 
   it("does not reconnect when the connection is still open", () => {
@@ -847,6 +994,68 @@ describe("the end", () => {
 
     expect(f.state.phase).toBe("closed");
     expect(f.kinds()).toEqual(effects);
+  });
+
+  it.each<[string, (f: Flow) => Flow, boolean]>([
+    ["before the restart is sent", (f) => f, false],
+    ["while the restart runs", (f) => f.scan().info(halves()), true],
+    [
+      "after the wait for the drive",
+      (f) => f.toRestarted().tell({ type: "expired" }),
+      true,
+    ],
+    [
+      "after a refused restart",
+      (f) =>
+        f
+          .scan()
+          .info(halves())
+          .tell({ type: "restartAnswered", answer: "refused" }),
+      false,
+    ],
+    [
+      "after a copy that could not start",
+      (f) => f.toWriting().written({ status: "drive_changed" }),
+      true,
+    ],
+    [
+      "after a copy",
+      (f) => f.toWriting().written(COMPLETE).scan().info(undefined),
+      false,
+    ],
+  ])(
+    "tells on Cancel when the half can be in its bootloader, %s",
+    (_name, go, expected) => {
+      const f = go(flow().toEnter()).send({ type: "cancel" });
+
+      const told = f.last.flatMap((e) =>
+        e.kind === "tellInBootloader" ? inBootloaderText(e.run, e.half) : []
+      );
+      expect(told).toEqual(
+        expected
+          ? [
+              "The side half may still be in its bootloader. Switch it off and on again.",
+            ]
+          : []
+      );
+    }
+  );
+
+  it("ignores everything after the app is left", () => {
+    const f = flow().toEnter().toRestarted();
+    const { ticket } = f.state;
+
+    f.send({ type: "leave" });
+    expect(f.state.phase).toBe("closed");
+    expect(f.last).toEqual([]);
+
+    f.send({
+      type: "scanned",
+      drives: { [SIDE]: { status: "one", driveId: "drive 1" } },
+      ticket,
+    });
+    expect(f.state.phase).toBe("closed");
+    expect(f.writes()).toEqual([]);
   });
 
   it("says nothing more when a finished update is closed", () => {
@@ -952,7 +1161,7 @@ describe("whole runs", () => {
     expect(f.state.phase).toBe("done");
     expect(
       f.effects.flatMap((e) =>
-        e.kind === "scan" || e.kind === "readInfo" ? [] : e.kind
+        ["scan", "readInfo", "expire"].includes(e.kind) ? [] : e.kind
       )
     ).toEqual([
       "guard",
@@ -968,8 +1177,7 @@ describe("whole runs", () => {
 
   it("goes on with one cable that is moved twice", () => {
     const f = flow().toEnter().scan().info(halves());
-    f.later(15_000).scan();
-    f.send({ type: "connectionLost" });
+    f.tell({ type: "expired" }).send({ type: "connectionLost" });
     f.scan({ [SIDE]: "one" }).scan({ [SIDE]: "one" });
     f.written(COMPLETE).scan().scan();
     expect(f.text).toMatch(/^Now the main half\. Move the cable to it\./);

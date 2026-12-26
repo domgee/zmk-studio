@@ -25,12 +25,16 @@ const INFO_TIMEOUT_MS = 2000;
 export const readInfoFast = (conn: RpcConnection) =>
   readSettingsInfo(conn, { timeoutMs: INFO_TIMEOUT_MS });
 
-// Read which halves are connected. Without an answer there are no halves in the result
+// Read which halves are connected. Only a connection that is gone gives a result without halves, since an error is an answer too
 export async function readHalves(
   conn: RpcConnection | null
 ): Promise<EffectResult> {
+  if (!conn) {
+    return { type: "infoRead" };
+  }
+
   try {
-    const info = conn && (await readInfoFast(conn));
+    const info = await readInfoFast(conn);
 
     if (info) {
       return {
@@ -44,10 +48,14 @@ export async function readHalves(
       };
     }
   } catch (e) {
-    console.warn("No answer about the halves", e);
+    console.warn("The halves could not be read", e);
+
+    if (isConnectionGone(e)) {
+      return { type: "infoRead" };
+    }
   }
 
-  return { type: "infoRead" };
+  return { type: "infoFailed" };
 }
 
 // Look for drives one scan at a time, since the first one can wait for the user's answer to macOS
@@ -135,22 +143,24 @@ export async function writeHalf(
   }
 }
 
-// Save a backup in the backup folder. When onRead tells that nobody waits for it anymore, it is not saved
+// Save a backup in the backup folder, unless it is aborted before it is read
 export async function backUpForUpdate(
   conn: RpcConnection,
   info: Info | null | undefined,
-  onRead: () => boolean
+  signal: AbortSignal,
+  onRead: () => void
 ): Promise<EffectResult | undefined> {
   if (info && !getBackupSupport(info)) {
     return { type: "backupFailed", reason: BACKUP_UNSUPPORTED_TEXT };
   }
 
   try {
-    const file = await makeBackup(conn, "before-update");
-    if (!onRead()) {
+    const file = await makeBackup(conn, "before-update", signal);
+    if (signal.aborted) {
       return undefined;
     }
 
+    onRead();
     const path = await saveBackupInFolder(file.name, file.content);
     return { type: "backupSaved", path, complete: file.complete };
   } catch (e) {

@@ -25,9 +25,12 @@ const isLocked = (e: unknown) =>
 
 const readFailed = () => new UserError(READ_FAILED_TEXT);
 
+// Give the connection for the next request. It throws when nobody wants the backup anymore
+type Source = () => RpcConnection;
+
 // Put the parts of a record together. Get undefined when they do not fit, since every part is encoded anew
 async function readParts(
-  conn: RpcConnection,
+  source: Source,
   feature: FeatureId,
   slot: number
 ): Promise<Uint8Array | undefined> {
@@ -35,7 +38,7 @@ async function readParts(
   let offset = 0;
 
   do {
-    const resp = await call_rpc(conn, {
+    const resp = await call_rpc(source(), {
       settings: { backupRead: { feature, slot, offset } },
     });
     const part = resp.settings?.backupRead;
@@ -63,12 +66,12 @@ async function readParts(
 
 // Get the record of a slot, which is empty for a slot that needs none
 async function readRecord(
-  conn: RpcConnection,
+  source: Source,
   feature: FeatureId,
   slot: number
 ): Promise<Uint8Array> {
   for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
-    const record = await readParts(conn, feature, slot);
+    const record = await readParts(source, feature, slot);
     if (record && (record.length === 0 || isRecordIntact(record))) {
       return record;
     }
@@ -78,13 +81,13 @@ async function readRecord(
 }
 
 async function readFeature(
-  conn: RpcConnection,
+  source: Source,
   { id, formatVersion, slotCount }: Info["features"][number]
 ): Promise<BackupFeature> {
   const records = new Map<number, Uint8Array>();
 
   for (let slot = 0; slot < slotCount; slot++) {
-    const record = await readRecord(conn, id, slot);
+    const record = await readRecord(source, id, slot);
     if (record.length > 0) {
       records.set(slot, record);
     }
@@ -93,8 +96,10 @@ async function readFeature(
   return { id, formatVersion, slotCount, records };
 }
 
-async function readLayerOrder(conn: RpcConnection): Promise<number[]> {
-  const resp = await call_rpc(conn, { settings: { backupReadOrder: true } });
+async function readLayerOrder(source: Source): Promise<number[]> {
+  const resp = await call_rpc(source(), {
+    settings: { backupReadOrder: true },
+  });
   const order = resp.settings?.backupReadOrder;
   if (!order) {
     throw readFailed();
@@ -104,11 +109,11 @@ async function readLayerOrder(conn: RpcConnection): Promise<number[]> {
 }
 
 async function readBehaviorName(
-  conn: RpcConnection,
+  source: Source,
   behaviorId: number
 ): Promise<string> {
   try {
-    const resp = await call_rpc(conn, {
+    const resp = await call_rpc(source(), {
       behaviors: { getBehaviorDetails: { behaviorId } },
     });
     const name = resp.behaviors?.getBehaviorDetails?.displayName;
@@ -127,10 +132,10 @@ async function readBehaviorName(
 
 // Read what tells the user, and a later firmware, what the records hold
 async function readDescription(
-  conn: RpcConnection,
+  source: Source,
   info: Info
 ): Promise<Pick<Backup, "behaviors" | "summary">> {
-  const resp = await call_rpc(conn, { keymap: { getKeymap: true } });
+  const resp = await call_rpc(source(), { keymap: { getKeymap: true } });
   const keymap = resp.keymap?.getKeymap;
   if (!keymap) {
     throw readFailed();
@@ -141,7 +146,7 @@ async function readDescription(
     0;
   const combos =
     comboSlots > 0
-      ? (await readCombos(conn, comboSlots)).flatMap((c) => c ?? [])
+      ? (await readCombos(source(), comboSlots)).flatMap((c) => c ?? [])
       : [];
 
   const bindings = [
@@ -153,7 +158,7 @@ async function readDescription(
 
   const behaviors = new Map<number, string>();
   for (const id of ids) {
-    behaviors.set(id, await readBehaviorName(conn, id));
+    behaviors.set(id, await readBehaviorName(source, id));
   }
 
   return {
@@ -169,26 +174,26 @@ const isStorageComplete = ({ storageState, unreadableRecords }: Info) =>
   storageState === StorageState.STORAGE_READY && unreadableRecords === 0;
 
 async function readAll(
-  conn: RpcConnection
+  source: Source
 ): Promise<Omit<Backup, "createdAt" | "reason" | "appVersion">> {
-  const info = await readSettingsInfo(conn);
+  const info = await readSettingsInfo(source());
   const support = getBackupSupport(info);
   if (!info || !support) {
     throw new UserError(BACKUP_NEEDS_FIRMWARE_TEXT);
   }
 
-  const { name, serial } = await readDeviceInfo(conn);
+  const { name, serial } = await readDeviceInfo(source());
 
   const features: BackupFeature[] = [];
   for (const feature of info.features) {
-    features.push(await readFeature(conn, feature));
+    features.push(await readFeature(source, feature));
   }
 
-  const layerOrder = await readLayerOrder(conn);
-  const description = await readDescription(conn, info);
+  const layerOrder = await readLayerOrder(source);
+  const description = await readDescription(source, info);
 
   // Ask again, since the storage can fail and another app can change settings meanwhile
-  const infoAfter = await readSettingsInfo(conn);
+  const infoAfter = await readSettingsInfo(source());
   if (!infoAfter) {
     throw readFailed();
   }
@@ -212,12 +217,22 @@ async function readAll(
 // Read every setting of the keyboard, with unsaved changes. Allow no edits meanwhile. It throws a text for the user when that fails
 export async function readBackup(
   conn: RpcConnection,
-  about: Pick<Backup, "createdAt" | "reason" | "appVersion">
+  about: Pick<Backup, "createdAt" | "reason" | "appVersion">,
+  // Abort this to send no further request, since one can end a restore that has begun meanwhile
+  signal?: AbortSignal
 ): Promise<Backup> {
+  const source: Source = () => {
+    if (signal?.aborted) {
+      throw new Error("The backup was cancelled");
+    }
+
+    return conn;
+  };
+
   try {
-    return { ...about, ...(await readAll(conn)) };
+    return { ...about, ...(await readAll(source)) };
   } catch (e) {
-    if (isConnectionGone(e) || isLocked(e)) {
+    if (signal?.aborted || isConnectionGone(e) || isLocked(e)) {
       throw e;
     }
 

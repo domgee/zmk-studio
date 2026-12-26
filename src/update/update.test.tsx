@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorConditions, MetaError } from "@zmkfirmware/zmk-studio-ts-client";
 import {
   Half,
   type Info,
@@ -145,6 +146,14 @@ function finishCopy(half: number) {
   }
 }
 
+const scanAnswer = () =>
+  testBoard().halves.map(({ id }) => ({
+    board: "testboard",
+    half: id,
+    status: drives[id] ?? "none",
+    driveId: drives[id] === "one" ? `drive ${id}` : null,
+  }));
+
 const editFirstKey = async () => {
   await click(/^(Plain|Unlock)$/);
   await step(() =>
@@ -159,12 +168,12 @@ async function openApp() {
   await click("Port");
 }
 
-async function openUpdate() {
+async function chooseItem(name: string) {
   await click("Keyboard");
-  await step(() =>
-    fireEvent.click(screen.getByRole("menuitem", { name: "Firmware update…" }))
-  );
+  await step(() => fireEvent.click(screen.getByRole("menuitem", { name })));
 }
+
+const openUpdate = () => chooseItem("Firmware update…");
 
 const startUpdate = async () => {
   await openApp();
@@ -185,13 +194,7 @@ beforeEach(() => {
   commands = {
     firmware_info: () => [testBoard()],
     firmware_clear_chosen: () => null,
-    firmware_scan_drives: () =>
-      testBoard().halves.map(({ id }) => ({
-        board: "testboard",
-        half: id,
-        status: drives[id] ?? "none",
-        driveId: drives[id] === "one" ? `drive ${id}` : null,
-      })),
+    firmware_scan_drives: scanAnswer,
     firmware_write: ({ half }) => {
       finishCopy(half);
       return { status: "complete", synced: true };
@@ -335,6 +338,213 @@ describe("a normal update", () => {
     expect(mocks.destroy).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["Save", "Discard"])(
+    "does not say that nothing changed when the connection is lost after %s",
+    async (choice) => {
+      keyboard.unsaved = true;
+      keyboard.delay((r) => !!r.settings?.backupRead);
+      await startUpdate();
+      await clickIn(dialogOf("Unsaved changes")!, choice);
+
+      await step(() => keyboard.notifications.close());
+
+      expect(isShown("The connection was lost. No firmware was copied.")).toBe(
+        true
+      );
+      expect(isShown(/Nothing was changed/)).toBe(false);
+    }
+  );
+
+  it("stops reading the backup on Cancel, so a restore can follow", async () => {
+    let content = "";
+    commands.backup_save_as = (args) => {
+      content = args.content;
+      return "/x";
+    };
+    commands.backup_open = () => ({ fileName: "x", text: content });
+    await openApp();
+    await chooseItem("Back up…");
+    const answer = keyboard.delay((r) => !!r.settings?.backupRead);
+    await openUpdate();
+    await clickIn(updateDialog(), "Update");
+
+    await clickIn(updateDialog(), "Cancel");
+    keyboard.requests.length = 0;
+    await step(answer);
+    await chooseItem("Restore from backup…");
+    await clickIn(dialogOf("Restore this backup?")!, "Restore");
+
+    expect(isShown("The backup is restored and saved.")).toBe(true);
+    // The first one was sent before the Cancel
+    expect(
+      keyboard.requests.filter((r) => r.settings?.backupRead)
+    ).toHaveLength(1);
+  });
+
+  it("can be left again when no scan answers after the copy", async () => {
+    await startUpdate();
+    const { firmware_write } = commands;
+    commands.firmware_write = (args) => {
+      commands.firmware_scan_drives = () => new Promise(() => {});
+      return firmware_write(args);
+    };
+    await later(3000);
+    expect(isShown("Finishing…")).toBe(true);
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(within(updateDialog()).getByText(COPY_RUNS)).toBeTruthy();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+
+    await later(10_000);
+
+    expect(isShown(/The side half did not restart after the copy/)).toBe(true);
+    expect(isShown(COPY_RUNS)).toBe(false);
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be left again when the copy hangs", async () => {
+    commands.firmware_write = () => new Promise(() => {});
+    await startUpdate();
+    await later(62_000);
+
+    expect(isShown(/The copy to the side half does not go on/)).toBe(true);
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops polling when the app closes", async () => {
+    keyboard.onRestart = () => {};
+    await startUpdate();
+    await later(20_000);
+
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+    const before = [sent("firmware_scan_drives").length, infoReads()];
+    await later(30_000);
+
+    expect([sent("firmware_scan_drives").length, infoReads()]).toEqual(before);
+  });
+
+  it("keeps the connection of a keyboard that answers with an error, and writes nothing", async () => {
+    drives[1] = "one";
+    await openApp();
+    await openUpdate();
+    commands.backup_save_auto = () => {
+      mocks.call_rpc.mockImplementation((conn, req) =>
+        req.settings?.getInfo
+          ? Promise.reject(new MetaError(ErrorConditions.MSG_DECODE_FAILED))
+          : keyboard.call(conn, req)
+      );
+      return "/x";
+    };
+
+    await clickIn(updateDialog(), "Update");
+    await later(15_000);
+
+    expect(isShown(/Unplug the other keyboard/)).toBe(true);
+    expect(writes()).toEqual([]);
+    expect(transportAborts.map((a) => a.signal.aborted)).toEqual([false]);
+  });
+
+  it("does not write the drive of another keyboard before the restart is answered", async () => {
+    const answer = keyboard.delay((r) => !!r.settings?.restart);
+    keyboard.onRestart = () => {};
+    await startUpdate();
+    drives[1] = "one";
+    await later(5000);
+    expect(writes()).toEqual([]);
+
+    await step(() => keyboard.setLocked(true));
+    await step(answer);
+    await later(15_000);
+
+    expect(isShown(/Unplug the other keyboard/)).toBe(true);
+    expect(writes()).toEqual([]);
+  });
+
+  it.each(["list", "connect"])(
+    "gives up on the keyboard after 60 s when the %s hangs, and uses nothing that comes later",
+    async (hanging) => {
+      let finish!: (value: unknown) => void;
+      const hang = () => new Promise((r) => (finish = r));
+      const { firmware_write } = commands;
+      commands.firmware_write = (args) => {
+        if (args.half === 0) {
+          (hanging === "list"
+            ? mocks.listPorts
+            : mocks.connect
+          ).mockImplementation(hang);
+        }
+
+        return firmware_write(args);
+      };
+      await startUpdate();
+      await later(80_000);
+      expect(isShown(/The keyboard has not come back/)).toBe(true);
+      const attempts = mocks.connect.mock.calls.length;
+
+      const late = { abortController: new AbortController() };
+      await step(() =>
+        finish(hanging === "list" ? [{ id: "1", label: "Port" }] : late)
+      );
+      await later(5000);
+
+      expect(mocks.connect).toHaveBeenCalledTimes(attempts);
+      expect(late.abortController.signal.aborted).toBe(hanging === "connect");
+      expect(keyboard.requests).toEqual([]);
+      expect(isShown(/The keyboard has not come back/)).toBe(true);
+    }
+  );
+
+  it("takes the last result away when the next update copies", async () => {
+    await startUpdate();
+    commands.firmware_scan_drives = () => {
+      throw new Error("No");
+    };
+    await later(16_000);
+    await clickIn(updateDialog(), "Cancel");
+    const text =
+      "The side half may still be in its bootloader. Switch it off and on again.";
+    expect(isShown(text)).toBe(true);
+
+    commands.firmware_scan_drives = scanAnswer;
+    await openUpdate();
+    await clickIn(updateDialog(), "Cancel");
+    expect(isShown(text)).toBe(true);
+    await openUpdate();
+    await clickIn(updateDialog(), "Update");
+    await later(30_000);
+
+    expect(isShown("Update done.")).toBe(true);
+    expect(isShown(text)).toBe(false);
+  });
+
+  it("leaves a drive of an earlier run alone until the user has answered everything", async () => {
+    drives[1] = "one";
+    keyboard.info!.halves[1].connected = false;
+    keyboard.unsaved = true;
+    commands.backup_save_auto = () => {
+      throw { code: "io", text: "Full" };
+    };
+    await openApp();
+    await openUpdate();
+    await later(5000);
+    expect(writes()).toEqual([]);
+
+    await clickIn(updateDialog(), "Update");
+    await later(5000);
+    await clickIn(dialogOf("Unsaved changes")!, "Save");
+    await later(5000);
+    expect(isShown(/Update without a backup\?/)).toBe(true);
+    expect(sent("firmware_scan_drives")).toHaveLength(0);
+    expect(writes()).toEqual([]);
+
+    await clickIn(updateDialog(), "Update without a backup");
+    await later(30_000);
+    expect(writes().map(({ half }) => half)).toEqual([1, 0]);
+    expect(isShown("Update done.")).toBe(true);
+  });
+
   it("asks when the backup cannot be saved", async () => {
     commands.backup_save_auto = () => {
       throw { code: "settings_unreadable", text: "" };
@@ -356,7 +566,9 @@ describe("a normal update", () => {
     await step(() => keyboard.notifications.close());
 
     expect(dialogOf("Firmware update")).toBeNull();
-    expect(isShown("The connection was lost. Nothing was changed.")).toBe(true);
+    expect(isShown("The connection was lost. No firmware was copied.")).toBe(
+      true
+    );
     expect(isShown(LOST)).toBe(false);
     expect(connectDialogIsOpen()).toBe(true);
   });
@@ -368,7 +580,9 @@ describe("a normal update", () => {
     await step(() => keyboard.notifications.close());
 
     expect(dialogOf("Firmware update")).toBeNull();
-    expect(isShown("The connection was lost. Nothing was changed.")).toBe(true);
+    expect(isShown("The connection was lost. No firmware was copied.")).toBe(
+      true
+    );
     expect(sent("firmware_scan_drives")).toHaveLength(0);
   });
 
