@@ -620,6 +620,7 @@ export class FakeKeyboard {
       this.nextLayerId = undefined;
       this.order.push(id);
       this.combos.forEach((c) => (c.layerMask &= ~(1 << id)));
+      this.setUnsaved(true);
 
       return answer({
         keymap: {
@@ -632,12 +633,21 @@ export class FakeKeyboard {
 
     if (keymap?.removeLayer) {
       this.order.splice(keymap.removeLayer.layerIndex, 1);
+      this.setUnsaved(true);
       return answer({ keymap: { removeLayer: { ok: {} } } });
+    }
+
+    if (keymap?.moveLayer) {
+      const { startIndex, destIndex } = keymap.moveLayer;
+      this.order.splice(destIndex, 0, ...this.order.splice(startIndex, 1));
+      this.setUnsaved(true);
+      return answer({ keymap: { moveLayer: { ok: this.keymap() } } });
     }
 
     if (keymap?.restoreLayer) {
       const { layerId, atIndex } = keymap.restoreLayer;
       this.order.splice(atIndex, 0, layerId);
+      this.setUnsaved(true);
       return answer({ keymap: { restoreLayer: { ok: this.layer(layerId) } } });
     }
 
@@ -656,6 +666,7 @@ export class FakeKeyboard {
     return this.requests.flatMap(({ keymap }) =>
       keymap?.addLayer ||
       keymap?.removeLayer ||
+      keymap?.moveLayer ||
       keymap?.restoreLayer ||
       keymap?.setLayerBinding ||
       keymap?.setLayerProps ||

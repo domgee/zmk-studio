@@ -367,6 +367,32 @@ describe("a backup", () => {
     expectNothingLeft();
   });
 
+  it("lets the user quit while the file panel is open, and drops what comes after", async () => {
+    let fail!: (e: unknown) => void;
+    files.backup_save_as = () => new Promise((_, reject) => (fail = reject));
+    await openApp();
+    await backUp();
+
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+    expect(isShown("Wait until the backup is done.")).toBe(false);
+
+    await step(() => fail({ code: "io", text: "The disk is full" }));
+    expect(isShown(/could not be saved/)).toBe(false);
+  });
+
+  it("still tells where it is when the connection is lost at the file panel", async () => {
+    let save!: (path: string) => void;
+    files.backup_save_as = () => new Promise((resolve) => (save = resolve));
+    await openApp();
+    await backUp();
+
+    await step(() => keyboard.notifications.close());
+    await step(() => save("/x"));
+
+    expect(isShown("Backup saved to /x.")).toBe(true);
+  });
+
   it("goes to the backup folder without a dialog before an update", async () => {
     const saved: any[] = [];
     files.backup_save_auto = (args) => {
@@ -586,7 +612,66 @@ describe("a restore", () => {
     expect(requestNames()).toEqual([]);
   });
 
-  it("takes the last result away when the next one starts", async () => {
+  describe("with an open file panel", () => {
+    let choosing: Promise<{ fileName: string; text: string } | null>;
+    let pick: (text: string) => void;
+
+    beforeEach(() => {
+      choosing = new Promise((resolve) => {
+        pick = (text) => resolve({ fileName: "x", text });
+      });
+      files.backup_open = () => choosing;
+    });
+
+    it("lets the user quit, and drops what comes after", async () => {
+      await openApp();
+      await choose("Restore from backup…");
+
+      await step(() => mocks.events["quit-requested"]({}));
+      expect(mocks.destroy).toHaveBeenCalledTimes(1);
+      expect(isShown("Wait until the restore is done.")).toBe(false);
+
+      await step(() => pick("something else"));
+      expect(isShown("This file is not a ZMK Studio backup.")).toBe(false);
+      expect(dialogIsOpen()).toBe(false);
+    });
+
+    it("does not ask while the question about unsaved changes is open", async () => {
+      const file = await makeFile();
+      await openApp();
+      await editFirstKey();
+      await choose("Restore from backup…");
+      await step(() => mocks.events["quit-requested"]({}));
+      expect(isShown("Unsaved changes")).toBe(true);
+
+      await step(() => pick(file));
+
+      expect(dialogIsOpen()).toBe(false);
+      expect(isShown("Unsaved changes")).toBe(true);
+      expect(requestNames()).toEqual([]);
+    });
+
+    it("goes on when the user stays after all", async () => {
+      const file = await makeFile();
+      await openApp();
+      await editFirstKey();
+      await choose("Restore from backup…");
+      await step(() => mocks.events["quit-requested"]({}));
+      await step(() =>
+        fireEvent.click(
+          within(
+            screen.getByText("Unsaved changes").closest("dialog")!
+          ).getByText("Cancel")
+        )
+      );
+
+      await step(() => pick(file));
+
+      expect(dialogIsOpen()).toBe(true);
+    });
+  });
+
+  it("takes the last result away when the next one is confirmed", async () => {
     const OK = "The backup is restored and saved.";
     const NO_SPACE = /There is not enough room on the keyboard/;
     openFile(await makeFile());
@@ -596,20 +681,29 @@ describe("a restore", () => {
     expect(isShown(OK)).toBe(true);
 
     keyboard.restoreStatus.commit = RestoreStatus.RESTORE_ERR_NO_SPACE;
+    const file = files.backup_open;
+    files.backup_open = () => null;
     await choose("Restore from backup…");
+    expect(isShown(OK)).toBe(true);
+
+    files.backup_open = file;
+    await choose("Restore from backup…");
+    await answer("Cancel");
+    expect(isShown(OK)).toBe(true);
+
+    await restore();
     expect(isShown(OK)).toBe(false);
-    await answer("Restore");
     expect(isShown(NO_SPACE)).toBe(true);
 
-    const file = files.backup_open;
     openFile("something else");
     await choose("Restore from backup…");
-    expect(isShown(NO_SPACE)).toBe(false);
+    expect(isShown(NO_SPACE)).toBe(true);
     expect(isShown("This file is not a ZMK Studio backup.")).toBe(true);
 
     files.backup_open = file;
     keyboard.restoreStatus.commit = undefined;
     await restore();
+    expect(isShown(NO_SPACE)).toBe(false);
     expect(isShown("This file is not a ZMK Studio backup.")).toBe(false);
     expect(isShown(OK)).toBe(true);
   });
@@ -788,6 +882,25 @@ describe("a restore", () => {
           /It uses its saved settings again\. Some of them could not be read and show their built-in version\.$/
         )
       ).toBe(true);
+    });
+
+    it("in the saved order, without a layer added since", async () => {
+      keyboard.order = [1, 0];
+      openFile(await makeFile());
+      keyboard.order = [0, 1];
+      await openApp();
+      await step(() => fireEvent.click(screen.getByLabelText("Add layer")));
+      expect(keyboard.order).toEqual([0, 1, 2]);
+      expect(isShown("L2")).toBe(true);
+      keyboard.restoreStatus.commit = RestoreStatus.RESTORE_ERR_NO_SPACE;
+
+      await restore();
+
+      const rows = within(
+        screen.getByRole("listbox", { name: "Keymap Layer" })
+      ).getAllByRole("option");
+      expect(rows.map((row) => row.textContent)).toEqual(["L0", "L1"]);
+      expect(headerButton("Save").disabled).toBe(true);
     });
 
     it("and does not claim that the saved ones are safe when that is not known", async () => {

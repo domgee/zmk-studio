@@ -8,7 +8,7 @@ import { checkTarget, readTarget } from "./checkTarget";
 import { type Backup, parseBackup } from "./format";
 import { isSaveUnknown, mayHaveChanged, restoreBackup } from "./restore";
 import type { RestoreQuestion } from "./RestoreDialog";
-import { backUpWithDialog } from "./saveBackup";
+import { makeBackup, saveWithDialog } from "./saveBackup";
 import {
   restoreResultText,
   savedText,
@@ -22,6 +22,8 @@ export interface BackupDeps {
   idle: () => Promise<void>;
   // Refuse to leave the connection and the app until the returned function is called
   blockLeaving: (text: string) => () => void;
+  // Tell whether the user is about to leave, so no restore may start
+  isLeaving: () => boolean;
   // Read the info of the keyboard again. It reports its own errors and gives null then
   readInfoAgain: () => Promise<Info | null>;
   // Forget the undo history and read everything from the keyboard again
@@ -30,11 +32,12 @@ export interface BackupDeps {
   onSaveUnknown: () => void;
 }
 
-// Give what the menu does with backups. The caller refuses edits while a backup or a restore runs
+// Give what the menu does with backups. The caller refuses edits while a backup or a restore runs, with its file panel
 export function useBackup({
   conn,
   idle,
   blockLeaving,
+  isLeaving,
   readInfoAgain,
   startOver,
   onSaveUnknown,
@@ -43,7 +46,20 @@ export function useBackup({
   const [question, setQuestion] = useState<RestoreQuestion | undefined>();
   const answer = useRef<((restore: boolean) => void) | undefined>();
   const unblock = useRef<(() => void) | undefined>();
-  const restoreResult = useRef<string | undefined>();
+  // What the restores since the last confirmed one have told the user
+  const restoreTexts = useRef<string[]>([]);
+  // Goes up when the user leaves
+  const visit = useRef(0);
+
+  // Drop the results of what is still running, since the user is leaving
+  const dropResults = useCallback(() => {
+    visit.current++;
+  }, []);
+
+  const watchForLeave = () => {
+    const startedIn = visit.current;
+    return () => visit.current !== startedIn;
+  };
 
   const stopBlocking = useCallback(() => {
     unblock.current?.();
@@ -72,15 +88,26 @@ export function useBackup({
     }
   }, [conn, answerRestore, stopBlocking]);
 
-  // Let the user leave while the question is open. Block again in the same step as the answer, so nothing gets in between
+  const addRestoreText = (text: string | undefined) => {
+    if (text) {
+      restoreTexts.current.push(text);
+    }
+  };
+
+  const clearRestoreTexts = () => {
+    restoreTexts.current.forEach(dismiss);
+    restoreTexts.current = [];
+  };
+
+  // Block in the same step as the answer, so nothing gets in between
   const askToRestore = (backup: Backup, warnings: string[]) =>
     new Promise<boolean>((resolve) => {
-      stopBlocking();
       setQuestion({ backup, warnings });
 
       answer.current = (restore) => {
         if (restore) {
           startBlocking(WAIT_FOR_RESTORE_TEXT);
+          clearRestoreTexts();
         }
 
         resolve(restore);
@@ -90,37 +117,49 @@ export function useBackup({
   const setProgress = (progress: number) =>
     setQuestion((old) => old && { ...old, progress });
 
-  const backUp = async () => {
-    if (!conn) {
-      return;
-    }
-
+  // Hold the user back only while the keyboard is read. A file panel can stay open for long
+  const readForBackup = async (rpc: RpcConnection) => {
     startBlocking(WAIT_FOR_BACKUP_TEXT);
     try {
       await idle();
-
-      const saved = await backUpWithDialog(conn);
-      if (saved) {
-        notify(savedText(saved));
-      }
+      return await makeBackup(rpc, "manual");
     } finally {
       stopBlocking();
     }
   };
 
-  // Get how the restore ended, or undefined when the user cancelled it
-  const runRestore = async (rpc: RpcConnection) => {
+  const backUp = async () => {
+    if (!conn) {
+      return;
+    }
+
+    const hasLeft = watchForLeave();
+    try {
+      const saved = await saveWithDialog(await readForBackup(conn));
+      if (saved && !hasLeft()) {
+        notify(savedText(saved));
+      }
+    } catch (e) {
+      if (!hasLeft()) {
+        throw e;
+      }
+    }
+  };
+
+  // Get how the restore ended, or undefined when it did not start
+  const runRestore = async (rpc: RpcConnection, hasLeft: () => boolean) => {
     await idle();
 
     const file = await openBackup();
-    if (!file) {
+    if (!file || hasLeft()) {
       return undefined;
     }
 
     const backup = await parseBackup(file.text);
     const { warnings, chunkBytes } = checkTarget(backup, await readTarget(rpc));
 
-    if (!(await askToRestore(backup, warnings))) {
+    // Do not ask next to the question about unsaved changes, since its answer could end the restore
+    if (hasLeft() || isLeaving() || !(await askToRestore(backup, warnings))) {
       return undefined;
     }
 
@@ -144,22 +183,18 @@ export function useBackup({
       return;
     }
 
-    // Take the last result away, so it is not read as the one of this restore
-    if (restoreResult.current) {
-      dismiss(restoreResult.current);
-      restoreResult.current = undefined;
-    }
-
-    startBlocking(WAIT_FOR_RESTORE_TEXT);
+    const hasLeft = watchForLeave();
     try {
-      const text = await runRestore(conn);
+      const text = await runRestore(conn, hasLeft);
       if (text) {
-        restoreResult.current = text;
+        addRestoreText(text);
         notify(text);
       }
     } catch (e) {
-      restoreResult.current = errorText(e);
-      throw e;
+      if (!hasLeft()) {
+        addRestoreText(errorText(e));
+        throw e;
+      }
     } finally {
       stopBlocking();
       setQuestion(undefined);
@@ -183,5 +218,6 @@ export function useBackup({
     backUp,
     restoreFromFile,
     changeBackupFolder,
+    dropResults,
   };
 }

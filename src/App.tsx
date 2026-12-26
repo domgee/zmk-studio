@@ -364,10 +364,12 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     backUp,
     restoreFromFile,
     changeBackupFolder,
+    dropResults,
   } = useBackup({
     conn: conn.conn,
     idle,
     blockLeaving: block,
+    isLeaving: () => guard.getState().phase !== "idle",
     readInfoAgain,
     startOver,
     onSaveUnknown: () => setSaveUnknown(true),
@@ -415,6 +417,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
 
     const sent = `Restart command sent to the ${half.name} half.`;
     if (id === SETTINGS_HALF_ID) {
+      dropResults();
       // Close first, so the restart is not reported as a lost connection
       disconnect();
       notify(`${sent} This connection closes now.`);
@@ -427,9 +430,11 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     switch (action.kind) {
       case "close":
       case "quit":
+        dropResults();
         await getCurrentWindow().destroy();
         break;
       case "disconnect":
+        dropResults();
         disconnect();
         break;
       case "restart":

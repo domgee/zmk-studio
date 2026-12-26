@@ -1,12 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import type { RpcConnection } from "@zmkfirmware/zmk-studio-ts-client";
 import { saveBackupAs, saveBackupInFolder } from "../tauri/backupFiles";
-import {
-  type Backup,
-  type BackupReason,
-  backupName,
-  buildBackup,
-} from "./format";
+import { type BackupReason, backupName, buildBackup } from "./format";
 import { readBackup } from "./readBackup";
 
 export interface SavedBackup {
@@ -16,7 +11,18 @@ export interface SavedBackup {
   unsavedChanges: boolean;
 }
 
-async function makeBackup(conn: RpcConnection, reason: BackupReason) {
+// A backup that is read from the keyboard and not saved yet
+export interface BackupFile extends Omit<SavedBackup, "path"> {
+  // Without the extension
+  name: string;
+  content: string;
+}
+
+// Read a backup from the keyboard. Nothing after this needs the keyboard
+export async function makeBackup(
+  conn: RpcConnection,
+  reason: BackupReason
+): Promise<BackupFile> {
   const backup = await readBackup(conn, {
     createdAt: new Date(),
     reason,
@@ -24,25 +30,25 @@ async function makeBackup(conn: RpcConnection, reason: BackupReason) {
   });
 
   return {
-    backup,
     name: backupName(backup),
     content: await buildBackup(backup),
+    complete: backup.complete,
+    unsavedChanges: backup.unsavedChanges,
   };
 }
 
 const toSaved = (
   path: string,
-  { complete, unsavedChanges }: Backup
+  { complete, unsavedChanges }: BackupFile
 ): SavedBackup => ({ path, complete, unsavedChanges });
 
-// Let the user choose the file of a backup. Get null when the user cancels
-export async function backUpWithDialog(
-  conn: RpcConnection
+// Let the user choose where to save a backup. Get null when the user cancels
+export async function saveWithDialog(
+  file: BackupFile
 ): Promise<SavedBackup | null> {
-  const { backup, name, content } = await makeBackup(conn, "manual");
-  const path = await saveBackupAs(name, content);
+  const path = await saveBackupAs(file.name, file.content);
 
-  return path === null ? null : toSaved(path, backup);
+  return path === null ? null : toSaved(path, file);
 }
 
 // Save a backup in the backup folder without a dialog, before the firmware is updated.
@@ -50,7 +56,7 @@ export async function backUpWithDialog(
 export async function backUpBeforeUpdate(
   conn: RpcConnection
 ): Promise<SavedBackup> {
-  const { backup, name, content } = await makeBackup(conn, "before-update");
+  const file = await makeBackup(conn, "before-update");
 
-  return toSaved(await saveBackupInFolder(name, content), backup);
+  return toSaved(await saveBackupInFolder(file.name, file.content), file);
 }
