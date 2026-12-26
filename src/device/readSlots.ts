@@ -9,9 +9,9 @@ import { call_rpc } from "../rpc/logging";
 
 const SLOTS_PER_REQUEST = 32;
 
-// Read the slots of a feature that hold something, in as many requests as it takes
+// Read the slots of a feature that hold something, in as many requests as it takes. The source gives the connection for each one
 export async function readSlots(
-  conn: RpcConnection,
+  source: () => RpcConnection,
   feature: FeatureId,
   slotCount: number,
   failure: string
@@ -20,7 +20,7 @@ export async function readSlots(
 
   for (let start = 0; start < slotCount; start += SLOTS_PER_REQUEST) {
     const count = Math.min(SLOTS_PER_REQUEST, slotCount - start);
-    const resp = await call_rpc(conn, {
+    const resp = await call_rpc(source(), {
       settings: { readSlots: { feature, start, count } },
     });
 

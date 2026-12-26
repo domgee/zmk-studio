@@ -4,7 +4,7 @@ import {
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { UserError } from "../rpc/errors";
-import { infoWithBackup } from "../test/fakeKeyboard";
+import { infoWithBackup, infoWithDualFunction } from "../test/fakeKeyboard";
 import { checkTarget, type RestoreTarget } from "./checkTarget";
 import type { Backup } from "./format";
 import { restoreQuestionText } from "./texts";
@@ -129,6 +129,16 @@ describe("checkTarget", () => {
       "This backup needs newer firmware (the combos). Update the firmware first.",
     ],
     [
+      "dual-function keys on a firmware without them",
+      () =>
+        backup.features.push(
+          ...infoWithDualFunction()
+            .features.slice(2)
+            .map((feature) => ({ ...feature, records: new Map() }))
+        ),
+      "This backup needs newer firmware (the dual-function keys). Update the firmware first.",
+    ],
+    [
       "a feature that the app does not know either",
       () =>
         backup.features.push({
@@ -194,7 +204,7 @@ describe("checkTarget", () => {
 
   it("asks with what the backup holds", () => {
     expect(restoreQuestionText(backup)).toBe(
-      "Backup of Test from 2026-12-26 13:05: 2 layers, 1 combo. It replaces all layers, layer names and combos on the keyboard and is saved at once. This cannot be undone."
+      "Backup of Test from 2026-12-26 13:05: 2 layers, 1 combo. It replaces all layers, layer names, combos and dual-function options on the keyboard and is saved at once. This cannot be undone."
     );
   });
 });

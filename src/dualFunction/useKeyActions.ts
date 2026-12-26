@@ -44,10 +44,13 @@ import {
   writeActionsErrorText,
 } from "./model";
 
-export const readKeyActions = async (conn: RpcConnection, slotCount: number) =>
+export const readKeyActions = async (
+  source: () => RpcConnection,
+  slotCount: number
+) =>
   toKeyActionSlots(
     await readSlots(
-      conn,
+      source,
       FeatureId.FEATURE_KEY_ACTIONS,
       slotCount,
       KEY_ACTIONS_UNREAD_TEXT
@@ -93,7 +96,7 @@ export function useKeyActions(
   const read = useMemo(
     () =>
       slotCount > 0
-        ? (conn: RpcConnection) => readKeyActions(conn, slotCount)
+        ? (conn: RpcConnection) => readKeyActions(() => conn, slotCount)
         : undefined,
     [slotCount]
   );

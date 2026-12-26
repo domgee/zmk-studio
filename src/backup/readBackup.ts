@@ -11,7 +11,14 @@ import {
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { readCombos } from "../combos/useCombos";
 import { readDeviceInfo } from "../device/deviceInfo";
-import { getBackupSupport, readSettingsInfo } from "../device/featureDetect";
+import {
+  getBackupSupport,
+  readSettingsInfo,
+  slotCountOf,
+  supportsDualFunction,
+} from "../device/featureDetect";
+import { referencedSlots } from "../dualFunction/model";
+import { readKeyActions } from "../dualFunction/useKeyActions";
 import { isConnectionGone, UserError } from "../rpc/errors";
 import { call_rpc } from "../rpc/logging";
 import { isRecordIntact } from "./crc32";
@@ -141,17 +148,28 @@ async function readDescription(
     throw readFailed();
   }
 
-  const comboSlots =
-    info.features.find((f) => f.id === FeatureId.FEATURE_COMBOS)?.slotCount ??
-    0;
+  const comboSlots = slotCountOf(info, FeatureId.FEATURE_COMBOS);
   const combos =
     comboSlots > 0
       ? (await readCombos(source(), comboSlots)).flatMap((c) => c ?? [])
       : [];
 
+  const keyActions = supportsDualFunction(info)
+    ? await readKeyActions(
+        source,
+        slotCountOf(info, FeatureId.FEATURE_KEY_ACTIONS)
+      )
+    : [];
+  // The records hold no slot that nothing refers to
+  const usedSlots = new Set(referencedSlots(keymap, combos));
+
   const bindings = [
     ...keymap.layers.flatMap((l) => l.bindings),
     ...combos.map((c) => c.binding),
+    ...[...usedSlots].flatMap((slot) => {
+      const actions = keyActions[slot];
+      return actions ? [actions.tap, actions.hold] : [];
+    }),
   ];
   // Leave out 0, which stands for no behavior
   const ids = new Set(bindings.map((b) => b.behaviorId).filter((id) => id > 0));

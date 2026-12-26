@@ -8,9 +8,14 @@ import {
   type FeatureId,
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { KEY_ACTIONS_ID, KEY_PRESS_ID } from "../behaviors/behaviorIds";
+import { slotBinding } from "../dualFunction/model";
 import {
+  DUAL_FUNCTION_BEHAVIORS,
   FakeKeyboard,
   infoWithBackup,
+  infoWithDualFunction,
+  KEYMAP_FILE_HOLD_TAP,
   PLAIN,
   UNLOCK,
 } from "../test/fakeKeyboard";
@@ -111,6 +116,39 @@ describe("readBackup", () => {
     expect([...layers.values(), ...combos.values()].every(isRecordIntact)).toBe(
       true
     );
+  });
+
+  it("names the behaviors in the taps and holds that a key or a combo uses", async () => {
+    const press = { behaviorId: KEY_PRESS_ID, param1: 0x70004, param2: 0 };
+    const other = { behaviorId: KEYMAP_FILE_HOLD_TAP, param1: 0, param2: 0 };
+    keyboard.info = infoWithDualFunction();
+    keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+    keyboard.combos.get(3)!.binding = slotBinding(1);
+    keyboard.keyActions.set(1, {
+      tap: press,
+      hold: { behaviorId: PLAIN, param1: 0, param2: 0 },
+    });
+    // Nothing refers to this one
+    keyboard.keyActions.set(2, { tap: other, hold: other });
+    keyboard.order = [2];
+    keyboard.stored[2].bindings = keyboard.stored[2].bindings.map(() => ({
+      behaviorId: UNLOCK,
+      param1: 0,
+      param2: 0,
+    }));
+
+    const { behaviors, features } = await read();
+
+    expect(behaviors).toEqual(
+      new Map([
+        [UNLOCK, "Studio Unlock"],
+        [KEY_ACTIONS_ID, "Dual-function"],
+        [KEY_PRESS_ID, "Key Press"],
+        [PLAIN, "Plain"],
+      ])
+    );
+    expect(features.map(({ id }) => id)).toEqual([1, 2, 3, 4, 5]);
+    expect([...features[2].records.keys()]).toEqual([1]);
   });
 
   it("reads every slot, and a long record in parts", async () => {

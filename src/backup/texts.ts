@@ -42,6 +42,9 @@ const UNKNOWN_RESULT_TEXT =
 const FEATURE_NAMES: Partial<Record<number, string>> = {
   [FeatureId.FEATURE_KEYMAP]: "the keymap",
   [FeatureId.FEATURE_COMBOS]: "the combos",
+  [FeatureId.FEATURE_KEY_ACTIONS]: "the dual-function keys",
+  [FeatureId.FEATURE_HOLD_TAP_GLOBAL]: "the dual-function options",
+  [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: "the timing of key positions",
 };
 
 // A backup of a newer app can hold features that this app does not know
@@ -101,7 +104,7 @@ export function restoreQuestionText({
   const { day, time } = localTime(createdAt);
   const content = `${count(layerOrder.length, "layer")}, ${count(summary.combos, "combo")}`;
 
-  return `Backup of ${keyboard.name} from ${day} ${time.slice(0, 2).join(":")}: ${content}. It replaces all layers, layer names and combos on the keyboard and is saved at once. This cannot be undone.`;
+  return `Backup of ${keyboard.name} from ${day} ${time.slice(0, 2).join(":")}: ${content}. It replaces all layers, layer names, combos and dual-function options on the keyboard and is saved at once. This cannot be undone.`;
 }
 
 const STATUS_TEXTS: Partial<Record<RestoreStatus, string>> = {

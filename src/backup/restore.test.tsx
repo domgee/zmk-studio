@@ -475,7 +475,7 @@ describe("a restore", () => {
 
     const texts = [...dialog().querySelectorAll("p")].map((p) => p.textContent);
     expect(texts).toEqual([
-      "Backup of Keyboard from 2026-12-26 13:05: 2 layers, 0 combos. It replaces all layers, layer names and combos on the keyboard and is saved at once. This cannot be undone.",
+      "Backup of Keyboard from 2026-12-26 13:05: 2 layers, 0 combos. It replaces all layers, layer names, combos and dual-function options on the keyboard and is saved at once. This cannot be undone.",
       "Your unsaved changes are lost, also when the keyboard cannot save the backup.",
       "The backup comes from another keyboard of this model (Keyboard, serial ending c3d4).",
     ]);

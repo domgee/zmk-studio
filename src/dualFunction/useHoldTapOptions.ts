@@ -28,7 +28,7 @@ import {
 
 async function readSettings(conn: RpcConnection, positionCount: number) {
   const read = (feature: FeatureId, count: number) =>
-    readSlots(conn, feature, count, OPTIONS_UNREAD_TEXT);
+    readSlots(() => conn, feature, count, OPTIONS_UNREAD_TEXT);
 
   const settings = toHoldTapSettings(
     await read(FeatureId.FEATURE_HOLD_TAP_GLOBAL, 1),
