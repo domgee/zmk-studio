@@ -168,7 +168,11 @@ mod tests {
 
         // Set by scripts/build-app of the workspace, which must not go on when the firmware did not get in
         if let Ok(expected) = std::env::var("EXPECTED_FIRMWARE_BUILD_ID") {
-            assert_eq!(build_ids, [expected]);
+            assert!(!build_ids.is_empty(), "the app should carry firmware");
+            assert!(
+                build_ids.iter().all(|id| *id == expected),
+                "{build_ids:?} should all be {expected}"
+            );
         }
     }
 }

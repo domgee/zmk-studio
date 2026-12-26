@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -85,31 +85,25 @@ pub fn write_half(
 /// Create the file and check that it lies on the drive that was found, since another one can take its place in between
 fn create(volumes: &Volumes, drive: &Drive) -> Result<DriveFile, WriteOutcome> {
     let path = drive.path.join(FILE_NAME);
-    let (file, is_new) = open_without_link(&path).map_err(|e| outcome_of_open(&e))?;
+    let file = open_without_link(&path).map_err(|e| outcome_of_open(&e))?;
 
+    // Leave a new, empty file behind, since removing it by its path could hit another drive
     if !volumes.is_on_drive(&file, drive) {
-        // Take back only what this call made
-        if is_new {
-            let _ = fs::remove_file(&path);
-        }
-
         return Err(WriteOutcome::DriveChanged);
     }
 
     // Empty a file that an earlier copy left, but only after the check
-    if !is_new {
-        file.set_len(0).map_err(|e| outcome_of_open(&e))?;
-    }
+    file.set_len(0).map_err(|e| outcome_of_open(&e))?;
 
     let uncached = skip_cache(&file);
 
     Ok(DriveFile { file, uncached })
 }
 
-/// Open the file without following a link. Tell whether it is new
-fn open_without_link(path: &Path) -> io::Result<(File, bool)> {
+/// Open the file, or create it, without following a link. Its content stays
+fn open_without_link(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true);
+    options.write(true).create(true).truncate(false);
 
     #[cfg(unix)]
     {
@@ -117,11 +111,7 @@ fn open_without_link(path: &Path) -> io::Result<(File, bool)> {
         options.custom_flags(libc::O_NOFOLLOW);
     }
 
-    match options.clone().create_new(true).open(path) {
-        Ok(file) => Ok((file, true)),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok((options.open(path)?, false)),
-        Err(e) => Err(e),
-    }
+    options.open(path)
 }
 
 fn outcome_of_open(error: &io::Error) -> WriteOutcome {
@@ -231,6 +221,7 @@ fn write_piece(target: &mut impl Target, piece: &[u8], written: &mut usize) -> i
 mod tests {
     use super::super::drive::fake::{add_drive, drive_at, volumes};
     use super::*;
+    use std::fs;
     use tempfile::{tempdir, TempDir};
 
     const TOTAL: usize = 2 * CHUNK_SIZE + 512;
@@ -349,7 +340,7 @@ mod tests {
         let path = drive.path.join(FILE_NAME);
 
         assert_eq!(write(&swapped, &drive), WriteOutcome::DriveChanged);
-        assert!(!path.exists());
+        assert_eq!(fs::read(&path).unwrap().len(), 0);
 
         fs::write(&path, "not ours").unwrap();
         assert_eq!(write(&swapped, &drive), WriteOutcome::DriveChanged);

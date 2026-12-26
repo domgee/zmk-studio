@@ -200,15 +200,16 @@ impl Volumes {
             return candidate_of_error(&e);
         }
 
-        let shown_family = match read_first_block(&path.join(CURRENT_FILE)) {
-            Ok(block) => block_family(&block),
+        match read_first_block(&path.join(CURRENT_FILE)) {
+            Ok(block) => match block_family(&block) {
+                Some(shown) if shown == family => {}
+                Some(_) => return Some(Candidate::Foreign),
+                // Never take a drive whose content makes no sense
+                None => return Some(Candidate::Unreadable),
+            },
             // Accept a drive that shows no firmware, else a half with broken firmware could not be repaired
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) => None,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) => {}
             Err(e) => return candidate_of_error(&e),
-        };
-
-        if shown_family.is_some_and(|shown| shown != family) {
-            return Some(Candidate::Foreign);
         }
 
         Some(Candidate::Own(Drive {
@@ -361,7 +362,7 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{board, LEFT, RIGHT};
+    use super::super::testing::{board, uf2_blocks, LEFT, RIGHT, START};
     use super::fake::{add_drive, volumes};
     use super::*;
     use tempfile::{tempdir, TempDir};
@@ -461,12 +462,7 @@ mod tests {
 
     #[test]
     fn finds_a_half_that_shows_no_firmware() {
-        for content in [
-            None,
-            Some(vec![]),
-            Some(vec![0; 100]),
-            Some(vec![0xFF; 512]),
-        ] {
+        for content in [None, Some(vec![]), Some(vec![0; 511])] {
             let root = tempdir().unwrap();
             let drive = add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
             fs::remove_file(drive.join(CURRENT_FILE)).unwrap();
@@ -475,6 +471,21 @@ mod tests {
             }
 
             assert_eq!(path_of(&scan(&root)[0]), drive);
+        }
+    }
+
+    #[test]
+    fn a_full_block_without_a_family_is_unreadable() {
+        let root = tempdir().unwrap();
+        let drive = add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
+        let mut without_family = uf2_blocks(LEFT, START, &[0; 256]);
+        without_family[9] = 0;
+        let mut without_end = uf2_blocks(LEFT, START, &[0; 256]);
+        without_end[511] = 0xFF;
+
+        for content in [vec![0xFF; 512], without_family, without_end] {
+            fs::write(drive.join(CURRENT_FILE), content).unwrap();
+            assert_eq!(scan(&root)[0], HalfDrives::Unreadable);
         }
     }
 
