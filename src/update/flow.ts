@@ -14,6 +14,8 @@ const DRIVE_OWNER_TIMEOUT_MS = 10_000;
 const DRIVE_APPEARS_TIMEOUT_MS = 15_000;
 const DRIVE_GONE_TIMEOUT_MS = 10_000;
 const DRIVE_GONE_AFTER_FAILURE_TIMEOUT_MS = 5000;
+// A drive that was seen longer ago can be gone by now
+const DRIVE_SEEN_MS = 3000;
 // The copy reports its progress several times a second
 const COPY_STALLED_TIMEOUT_MS = 60_000;
 const HALF_BACK_TIMEOUT_MS = 30_000;
@@ -77,10 +79,9 @@ export type RetryReason =
   | { kind: "create_failed"; text: string }
   | { kind: "rejected"; text: string }
   | { kind: "interrupted"; percent: number; text: string }
-  | { kind: "end_failed" }
-  // The copy gave no sign for a long time
-  | { kind: "stalled" }
-  | { kind: "still_there" };
+  // Seen tells whether the drive was still there, or no scan answered
+  | { kind: "end_failed"; seen: boolean }
+  | { kind: "still_there"; seen: boolean };
 
 type Phase =
   | { phase: "closed" }
@@ -100,7 +101,8 @@ type Phase =
       // The drive of the half, while it is checked that it belongs to this keyboard
       driveId?: string;
     }
-  | { phase: "foreign"; run: Run }
+  // Known tells whether the keyboard reports the half as running, or could not say it
+  | { phase: "foreign"; run: Run; known: boolean }
   | {
       phase: "restarting";
       run: Run;
@@ -117,17 +119,21 @@ type Phase =
       // Another half that is still to do and has its drive there
       otherHalf?: number;
     }
-  | { phase: "writing"; run: Run; percent: number }
+  // It is stalled when there was no progress for a long time, but it still runs then
+  | { phase: "writing"; run: Run; percent: number; isStalled: boolean }
   | {
       phase: "wait_gone";
       run: Run;
       // Undefined when the last write failed
       copied?: { synced: boolean };
+      // When the last scan that answered saw the drive
+      seenAt?: number;
     }
   | { phase: "retry"; run: Run; reason: RetryReason }
   | { phase: "ask_uncertain"; run: Run }
   | { phase: "wait_back"; run: Run; since: number; sawGap: boolean }
-  | { phase: "ask_back"; run: Run }
+  // Known tells whether the keyboard reports the half as not connected, or could not say it
+  | { phase: "ask_back"; run: Run; known: boolean }
   | { phase: "reconnect"; run: Run }
   | { phase: "done"; run: Run }
   // The keyboard came back with another build, or it did not come back
@@ -298,7 +304,7 @@ const waitForDrive = (
   ]);
 
 const write = (state: FlowState, run: Run, driveId: string) =>
-  go(state, { phase: "writing", run, percent: 0 }, [
+  go(state, { phase: "writing", run, percent: 0, isStalled: false }, [
     { kind: "write", half: currentHalf(run), driveId },
     { kind: "expire", delayMs: COPY_STALLED_TIMEOUT_MS },
   ]);
@@ -504,7 +510,7 @@ function infoOnEnter(
 
     return isFree
       ? write(state, run, driveId)
-      : askOwnerAgain(state, run, context);
+      : askOwnerAgain(state, run, !!half, context);
   }
 
   if (!halves) {
@@ -546,10 +552,11 @@ function infoOnEnter(
 const askOwnerAgain = (
   state: FlowState & { phase: "enter" },
   run: Run,
+  known: boolean,
   { now }: FlowContext
 ): FlowStep =>
   now - state.since >= DRIVE_OWNER_TIMEOUT_MS
-    ? go(state, { phase: "foreign", run })
+    ? go(state, { phase: "foreign", run, known })
     : [{ ...state, run }, [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }]];
 
 // An error shows that the keyboard is there, so a drive can belong to another one
@@ -559,7 +566,7 @@ const infoFailedOnEnter = (
 ): FlowStep =>
   state.driveId === undefined
     ? waitForDrive(state, state.run, "refused")
-    : askOwnerAgain(state, state.run, context);
+    : askOwnerAgain(state, state.run, false, context);
 
 function scannedOnRestart(
   state: FlowState & { phase: "restarting" },
@@ -707,7 +714,10 @@ function scannedOnWaitGone(
   }
 
   if (status !== "none") {
-    return [state, [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }]];
+    return [
+      { ...state, seenAt: context.now },
+      [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }],
+    ];
   }
 
   if (!copied) {
@@ -734,6 +744,15 @@ function scannedOnWaitGone(
     : next(state, done, context);
 }
 
+const expiredOnWaitGone = (
+  state: FlowState & { phase: "wait_gone" },
+  { now }: FlowContext
+): FlowStep =>
+  retryUnconfirmed(state, {
+    kind: state.copied ? "still_there" : "end_failed",
+    seen: state.seenAt !== undefined && now - state.seenAt <= DRIVE_SEEN_MS,
+  });
+
 function infoOnWaitBack(
   state: FlowState & { phase: "wait_back" },
   halves: HalfInfo[] | undefined,
@@ -742,7 +761,7 @@ function infoOnWaitBack(
   const run = { ...state.run, connected: !!halves };
 
   if (!halves) {
-    return go(state, { phase: "ask_back", run });
+    return go(state, { phase: "ask_back", run, known: false });
   }
 
   // A half that is missing in the list is neither connected nor a gap
@@ -768,16 +787,18 @@ function infoOnWaitBack(
     ? [state, [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }]]
     : waitOnForHalf(
         { ...state, sawGap: state.sawGap || isConnected === false },
+        isConnected === false,
         context
       );
 }
 
 function waitOnForHalf(
   state: FlowState & { phase: "wait_back" },
+  known: boolean,
   { now }: FlowContext
 ): FlowStep {
   return now - state.since >= HALF_BACK_TIMEOUT_MS
-    ? go(state, { phase: "ask_back", run: state.run })
+    ? go(state, { phase: "ask_back", run: state.run, known })
     : [state, [{ kind: "readInfo", delayMs: INFO_INTERVAL_MS }]];
 }
 
@@ -883,13 +904,18 @@ function resultOf(
       switch (event.type) {
         case "progress":
           return [
-            { ...state, percent: percentOf(event.written, event.total) },
+            {
+              ...state,
+              percent: percentOf(event.written, event.total),
+              isStalled: false,
+            },
             [{ kind: "expire", delayMs: COPY_STALLED_TIMEOUT_MS }],
           ];
         case "written":
           return written(state, event.result);
         case "expired":
-          return retryUnconfirmed(state, { kind: "stalled" });
+          // Only the answer to the write ends the copy, since it can still go on
+          return [{ ...state, isStalled: true }, []];
       }
       break;
 
@@ -898,9 +924,7 @@ function resultOf(
         case "scanned":
           return scannedOnWaitGone(state, event.drives, context);
         case "expired":
-          return retryUnconfirmed(state, {
-            kind: state.copied ? "still_there" : "end_failed",
-          });
+          return expiredOnWaitGone(state, context);
       }
       break;
 
@@ -909,7 +933,7 @@ function resultOf(
         case "infoRead":
           return infoOnWaitBack(state, event.halves, context);
         case "infoFailed":
-          return waitOnForHalf(state, context);
+          return waitOnForHalf(state, false, context);
       }
       break;
 

@@ -396,18 +396,35 @@ describe("a normal update", () => {
 
     await later(10_000);
 
-    expect(isShown(/The side half did not restart after the copy/)).toBe(true);
+    expect(
+      isShown(/The app could not check whether the side half has restarted/)
+    ).toBe(true);
     expect(isShown(COPY_RUNS)).toBe(false);
     await step(() => mocks.events["quit-requested"]({}));
     expect(mocks.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it("can be left again when the copy hangs", async () => {
-    commands.firmware_write = () => new Promise(() => {});
+  it("keeps a copy that hangs as running until it ends", async () => {
+    let end!: (result: unknown) => void;
+    commands.firmware_write = () => new Promise((r) => (end = r));
     await startUpdate();
     await later(62_000);
 
-    expect(isShown(/The copy to the side half does not go on/)).toBe(true);
+    expect(
+      isShown(
+        "The copy does not go on. If this does not change, unplug the side half. That stops the copy."
+      )
+    ).toBe(true);
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(within(updateDialog()).getByText(COPY_RUNS)).toBeTruthy();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+
+    await step(() =>
+      end({ status: "interrupted", written: 0, total: 3, text: "Gone" })
+    );
+    expect(isShown(/The copy to the side half stopped at 0 %: Gone/)).toBe(
+      true
+    );
     await step(() => mocks.events["quit-requested"]({}));
     expect(mocks.destroy).toHaveBeenCalledTimes(1);
   });
@@ -511,12 +528,41 @@ describe("a normal update", () => {
     await openUpdate();
     await clickIn(updateDialog(), "Cancel");
     expect(isShown(text)).toBe(true);
+
+    // End a run that has not touched a half
+    const answer = keyboard.delay((r) => !!r.settings?.backupRead);
+    await openUpdate();
+    await clickIn(updateDialog(), "Update");
+    await clickIn(updateDialog(), "Cancel");
+    await step(answer);
+    expect(isShown(text)).toBe(true);
+
     await openUpdate();
     await clickIn(updateDialog(), "Update");
     await later(30_000);
 
     expect(isShown("Update done.")).toBe(true);
     expect(isShown(text)).toBe(false);
+  });
+
+  it("takes the text about a lost connection away when a run ends after a restart", async () => {
+    const text = "The connection was lost. No firmware was copied.";
+    await openApp();
+    await openUpdate();
+    await step(() => keyboard.notifications.close());
+    expect(isShown(text)).toBe(true);
+
+    keyboard = newKeyboard(OLD);
+    keyboard.onRestart = () => {};
+    await click("Port");
+    await openUpdate();
+    await clickIn(updateDialog(), "Update");
+    await later(20_000);
+    expect(isShown(text)).toBe(true);
+    await clickIn(updateDialog(), "Cancel");
+
+    expect(isShown(text)).toBe(false);
+    expect(isShown(/may still be in its bootloader/)).toBe(true);
   });
 
   it("leaves a drive of an earlier run alone until the user has answered everything", async () => {

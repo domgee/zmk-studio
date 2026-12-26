@@ -131,6 +131,33 @@ describe("reconnect", () => {
     expect(log).toEqual([]);
   });
 
+  it("asks no other transport when it is stopped during a list", async () => {
+    let answer!: (devices: AvailableDevice[]) => void;
+    const ble = factory("BLE", () => []);
+    ble.pick_and_connect.list = () => new Promise((r) => (answer = r));
+    const list = vi.fn(() => [LAST.device]);
+    const { found } = start([ble, factory("USB", list)], () => "ok");
+    await vi.advanceTimersByTimeAsync(0);
+
+    abort.abort();
+    answer([]);
+
+    // Await no timer, since a pause would only end with the fake clock
+    expect(await found).toBeUndefined();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("does not pause when it is stopped during an attempt", async () => {
+    const { found } = start([factory("USB", () => [LAST.device])], () => {
+      abort.abort();
+      return undefined;
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await found).toBeUndefined();
+  });
+
   it("closes a connection that opens after it is stopped, and does not go on", async () => {
     let finish!: (t: RpcTransport) => void;
     const usb = factory("USB", () => [LAST.device]);

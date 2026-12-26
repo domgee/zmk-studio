@@ -8,6 +8,7 @@ import {
   type FlowEvent,
   type FlowState,
   type HalfInfo,
+  isCopying,
   type Plan,
   type Run,
   step,
@@ -623,6 +624,9 @@ describe("a drive that is there while the half is listed as running", () => {
     f.tell({ type: "infoFailed" });
 
     expect(f.state.phase).toBe("foreign");
+    expect(f.text).toBe(
+      "A side half is in its bootloader. The app could not ask the keyboard whether its side half is running. Unplug the other keyboard. If the drive is this keyboard's, unplug the cable between the halves. Then choose Try again."
+    );
     expect(f.run.connected).toBe(true);
     expect(f.writes()).toEqual([]);
   });
@@ -739,12 +743,32 @@ describe("the copy", () => {
     f.scan({ [SIDE]: "unreadable" });
     expect(f.state.phase).toBe("wait_gone");
 
-    f.tell({ type: "expired" });
+    f.later(1000).tell({ type: "expired" });
 
     expect(f.text).toBe(
       "The side half did not restart after the copy. Choose Try again to copy once more."
     );
     expect(resultLines(f.run)[0]).toMatch(/could not be confirmed/);
+  });
+
+  it.each<[string, (f: Flow) => Flow]>([
+    ["no scan", (f) => f],
+    ["no scan after the first one", (f) => f.scan({ [SIDE]: "one" })],
+  ])("says that the end was not checked when %s answered", (_name, scan) => {
+    const f = scan(flow().toEnter().toWriting().written(COMPLETE));
+    f.later(10_000).tell({ type: "expired" });
+    expect(f.text).toBe(
+      "The app could not check whether the side half has restarted. Choose Try again to copy once more."
+    );
+    expect(resultLines(f.run)[0]).toMatch(/could not be confirmed/);
+
+    const failed = scan(
+      flow().toEnter().toWriting().written({ status: "last_write_failed" })
+    );
+    failed.later(5000).tell({ type: "expired" });
+    expect(failed.text).toBe(
+      "The copy to the side half stopped at the end. The app could not check whether the side half has restarted. The half needs a full copy. If its drive is still there, choose Try again. If not: Hold D and switch the side half on. Then choose Try again."
+    );
   });
 
   it("gives up on the drive earlier when the end failed", () => {
@@ -760,18 +784,33 @@ describe("the copy", () => {
     expect(f.text).toMatch(/stopped at the end\. The half needs a full copy/);
   });
 
-  it("gives up on a copy that gives no sign for a minute", () => {
+  it("tells about a copy that does not go on for a minute, and waits for its end", () => {
     const f = flow().toEnter().toWriting();
     const expire = { kind: "expire", delayMs: 60_000 };
     expect(f.last).toContainEqual(expire);
     f.tell({ type: "progress", written: 1, total: 2 });
     expect(f.last).toEqual([expire]);
 
-    f.tell({ type: "expired" });
+    f.tell({ type: "expired" }).send({ type: "cancel" });
 
-    expect(f.state.phase).toBe("retry");
-    expect(f.text).toMatch(/^The copy to the side half does not go on\./);
-    expect(resultLines(f.run)[0]).toMatch(/could not be confirmed/);
+    expect(f.state.phase).toBe("writing");
+    expect(isCopying(f.state)).toBe(true);
+    expect(f.text).toBe(
+      "Copying the firmware to the side half… 50 %. The copy does not go on. If this does not change, unplug the side half. That stops the copy."
+    );
+
+    // Take the text away when it goes on
+    f.tell({ type: "progress", written: 2, total: 3 });
+    expect(f.last).toEqual([expire]);
+    expect(f.text).toBe(
+      "Copying the firmware to the side half… 66 %. Do not unplug the cable."
+    );
+
+    f.tell({ type: "expired" });
+    f.written({ status: "interrupted", written: 2, total: 3, text: "Gone" });
+    expect(f.text).toMatch(
+      /^The copy to the side half stopped at 66 %: Gone\./
+    );
   });
 
   it("never calls a half copied when only the end failed", () => {
@@ -814,6 +853,8 @@ describe("a half that comes back", () => {
   const copied = (synced = true) =>
     flow().toEnter().toWriting().written({ status: "complete", synced }).scan();
   const side = (f: Flow) => resultLines(f.run)[0];
+  const NOT_CHECKED =
+    "The app could not check whether the side half has connected. Check that it is switched on.";
 
   it("is connected again only after a gap", () => {
     const f = copied();
@@ -859,9 +900,10 @@ describe("a half that comes back", () => {
 
     const never = answer(copied().later(30_000));
     expect(never.state.phase).toBe("ask_back");
+    expect(never.text).toBe(NOT_CHECKED);
   });
 
-  it.each<[string, (f: Flow) => Flow]>([
+  it.each<[string, (f: Flow) => Flow, string]>([
     [
       "after 30 s",
       (f) =>
@@ -869,15 +911,14 @@ describe("a half that comes back", () => {
           .info(halves({ side: false }))
           .later(30_000)
           .info(halves({ side: false })),
+      "The side half has not connected to the main half yet. Check that it is switched on.",
     ],
-    ["without a connection", (f) => f.info(undefined)],
-  ])("is asked about %s", (_name, go) => {
+    ["without a connection", (f) => f.info(undefined), NOT_CHECKED],
+  ])("is asked about %s", (_name, go, text) => {
     const f = go(copied());
 
     expect(f.state.phase).toBe("ask_back");
-    expect(f.text).toBe(
-      "The side half has not connected to the main half yet. Check that it is switched on."
-    );
+    expect(f.text).toBe(text);
 
     f.send({ type: "confirm" });
     expect([f.state.phase, f.half]).toEqual(["enter", MAIN]);

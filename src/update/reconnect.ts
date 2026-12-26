@@ -30,6 +30,11 @@ type Candidate = [TransportFactory, AvailableDevice];
 // Wait for the time, or until the signal is aborted
 const wait = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+
     const end = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", end);
@@ -42,11 +47,16 @@ const wait = (ms: number, signal: AbortSignal) =>
 // List the devices that can be the keyboard, with the one used before first
 async function listCandidates(
   { transport, device, name }: LastConnection,
-  transports: TransportFactory[]
+  transports: TransportFactory[],
+  signal: AbortSignal
 ): Promise<Candidate[]> {
   const candidates: Candidate[] = [];
 
   for (const factory of transports) {
+    if (signal.aborted) {
+      return [];
+    }
+
     try {
       const devices = await factory.pick_and_connect.list();
       candidates.push(...devices.map<Candidate>((d) => [factory, d]));
@@ -74,7 +84,9 @@ export async function reconnect<T>(
   { transports, open, signal }: ReconnectDeps<T>
 ): Promise<T | undefined> {
   while (!signal.aborted) {
-    for (const [factory, device] of await listCandidates(last, transports)) {
+    const candidates = await listCandidates(last, transports, signal);
+
+    for (const [factory, device] of candidates) {
       if (signal.aborted) {
         return undefined;
       }

@@ -193,6 +193,7 @@ function retryText(
   { name, bootloaderKeys }: BoardHalf
 ): string {
   const needsFullCopy = `The half needs a full copy. If its drive is still there, choose Try again. If not: ${bootloaderKeys} Then choose Try again.`;
+  const uncheckedText = `The app could not check whether the ${name} half has restarted.`;
 
   switch (reason.kind) {
     case "permission_denied":
@@ -206,11 +207,13 @@ function retryText(
     case "interrupted":
       return `The copy to the ${name} half stopped at ${reason.percent} %: ${trimEnd(reason.text)}. ${needsFullCopy}`;
     case "end_failed":
-      return `The copy to the ${name} half stopped at the end. ${needsFullCopy}`;
-    case "stalled":
-      return `The copy to the ${name} half does not go on. ${needsFullCopy}`;
+      return reason.seen
+        ? `The copy to the ${name} half stopped at the end. ${needsFullCopy}`
+        : `The copy to the ${name} half stopped at the end. ${uncheckedText} ${needsFullCopy}`;
     case "still_there":
-      return `The ${name} half did not restart after the copy. Choose Try again to copy once more.`;
+      return reason.seen
+        ? `The ${name} half did not restart after the copy. Choose Try again to copy once more.`
+        : `${uncheckedText} Choose Try again to copy once more.`;
   }
 }
 
@@ -224,7 +227,11 @@ function currentHalfLines(
   switch (state.phase) {
     case "foreign":
       return [
-        `A ${name} half is in its bootloader, but this keyboard reports its ${name} half as running. Unplug the other keyboard. If the drive is this keyboard's, unplug the cable between the halves. Then choose Try again.`,
+        `${
+          state.known
+            ? `A ${name} half is in its bootloader, but this keyboard reports its ${name} half as running.`
+            : `A ${name} half is in its bootloader. The app could not ask the keyboard whether its ${name} half is running.`
+        } Unplug the other keyboard. If the drive is this keyboard's, unplug the cable between the halves. Then choose Try again.`,
       ];
     case "restarting":
       return [
@@ -235,9 +242,15 @@ function currentHalfLines(
     case "wait_drive":
       return [waitText(state, half)];
     case "writing":
-      return [
-        `Copying the firmware to the ${name} half… ${state.percent} %. Do not unplug the cable.`,
-      ];
+      // Do not warn against the cable when unplugging is the way out
+      return state.isStalled
+        ? [
+            `Copying the firmware to the ${name} half… ${state.percent} %.`,
+            `The copy does not go on. If this does not change, unplug the ${name} half. That stops the copy.`,
+          ]
+        : [
+            `Copying the firmware to the ${name} half… ${state.percent} %. Do not unplug the cable.`,
+          ];
     case "retry":
       return [retryText(state.reason, half)];
     case "ask_uncertain":
@@ -250,7 +263,11 @@ function currentHalfLines(
       ];
     case "ask_back":
       return [
-        `The ${name} half has not connected to the ${halfName(board, appHalf)} half yet. Check that it is switched on.`,
+        `${
+          state.known
+            ? `The ${name} half has not connected to the ${halfName(board, appHalf)} half yet.`
+            : `The app could not check whether the ${name} half has connected.`
+        } Check that it is switched on.`,
       ];
     default:
       return [];

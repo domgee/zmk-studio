@@ -220,11 +220,17 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
     if (after.ticket !== before.ticket) {
       endPhase();
 
-      // Keep them while the dialog is only opened and closed
-      const ends =
-        after.phase === "done" || (after.phase === "closed" && "run" in before);
+      // Keep them when a run closes that has not touched a half. A copy of its own has removed them already
+      const endsAfterRestart =
+        after.phase === "closed" &&
+        "run" in before &&
+        before.run.restarted.length > 0;
 
-      if (after.phase === "writing" || ends) {
+      if (
+        after.phase === "writing" ||
+        after.phase === "done" ||
+        endsAfterRestart
+      ) {
         clearEndTexts();
       }
     }
@@ -265,7 +271,7 @@ export function useUpdate(boards: BoardFirmware[], deps: UpdateDeps) {
 
     switch (effect.kind) {
       case "tellLost":
-        notify(UPDATE_LOST_TEXT);
+        tellEnd(UPDATE_LOST_TEXT);
         return;
       case "tellStopped":
         tellEnd(stoppedText(effect.run));
