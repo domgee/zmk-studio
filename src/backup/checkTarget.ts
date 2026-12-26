@@ -1,7 +1,7 @@
 import type { RpcConnection } from "@zmkfirmware/zmk-studio-ts-client";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { readDeviceInfo } from "../device/deviceInfo";
-import { readSettingsInfo } from "../device/featureDetect";
+import { getBackupSupport, readSettingsInfo } from "../device/featureDetect";
 import { UserError } from "../rpc/errors";
 import { call_rpc } from "../rpc/logging";
 import type { Backup } from "./format";
@@ -74,13 +74,13 @@ export function checkTarget(
   backup: Backup,
   { info, serial, behaviorIds }: RestoreTarget
 ): RestoreTerms {
-  const chunkBytes = info?.limits?.recordChunkBytes;
-  if (!chunkBytes) {
+  const support = getBackupSupport(info);
+  if (!info || !support) {
     throw new UserError(RESTORE_NEEDS_FIRMWARE_TEXT);
   }
 
   const { keyboard } = backup;
-  if (keyboard.board !== (info.firmware?.board ?? "")) {
+  if (keyboard.board !== support.board) {
     throw new UserError(wrongBoardText(keyboard.board));
   }
 
@@ -121,5 +121,5 @@ export function checkTarget(
     );
   }
 
-  return { warnings, chunkBytes };
+  return { warnings, chunkBytes: support.chunkBytes };
 }

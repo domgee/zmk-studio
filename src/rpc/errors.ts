@@ -115,7 +115,7 @@ export const storageAdvice = (state: StorageState) =>
 
 export function storageWarningText(
   { storageState, unsaved }: Pick<Info, "storageState" | "unsaved">,
-  restoreTried: boolean
+  savedSettingsUnsure: boolean
 ): string {
   const sentences = [
     `${storageProblem(storageState)}, so changes cannot be saved.`,
@@ -126,7 +126,7 @@ export function storageWarningText(
 
   // A restore that failed or was cut off can have deleted them, and the marker state can come from one before this connection
   if (
-    !restoreTried &&
+    !savedSettingsUnsure &&
     storageState !== StorageState.STORAGE_MARKER_UNREADABLE
   ) {
     sentences.push("Your saved settings were not deleted.");

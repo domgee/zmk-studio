@@ -191,6 +191,7 @@ describe("readBackup", () => {
       "of release 1, which reports no chunk size",
       () => (keyboard.info!.limits!.recordChunkBytes = 0),
     ],
+    ["without a board id", () => (keyboard.info!.firmware = undefined)],
   ])("refuses a firmware %s", async (_name, prepare) => {
     prepare();
 

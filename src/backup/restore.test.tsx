@@ -7,6 +7,7 @@ import {
   RpcTimeoutError,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import {
+  Half,
   RestoreStatus,
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
@@ -22,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   call_rpc: vi.fn(),
   connect: vi.fn(),
   invoke: vi.fn(),
+  destroy: vi.fn(async () => {}),
+  events: {} as Record<string, (event: any) => void>,
 }));
 
 vi.mock("@zmkfirmware/zmk-studio-ts-client", async (original) => ({
@@ -39,9 +42,20 @@ vi.mock("../tauri/serial", () => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, cb: () => void) => {
+    mocks.events[name] = cb;
+    return () => {};
+  },
+}));
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ onCloseRequested: async () => () => {} }),
+  getCurrentWindow: () => ({
+    destroy: mocks.destroy,
+    onCloseRequested: async (cb: () => void) => {
+      mocks.events["close"] = cb;
+      return () => {};
+    },
+  }),
 }));
 
 import App from "../App";
@@ -50,11 +64,14 @@ import { readBackup } from "./readBackup";
 import { backUpBeforeUpdate } from "./saveBackup";
 
 const COMMIT_TIMEOUT_MS = 30_000;
+// What the backup holds for the first key in the tests that edit it. Saved is PLAIN, and the edit is UNLOCK
+const BACKED_UP = 5;
 const NOTHING_CHANGED = /Nothing was changed\./;
 
 type Request = Parameters<FakeKeyboard["call"]>[1];
 
 let keyboard: FakeKeyboard;
+let transportAbort: AbortController;
 // The answers of the desktop side, by command
 let files: Record<string, (args: any) => unknown>;
 
@@ -120,6 +137,34 @@ const editFirstKey = async (behaviorId = UNLOCK) => {
   );
 };
 
+// Get what the keymap shows on the first key
+const shownFirstKey = () =>
+  screen.getAllByText(/^(Plain|Unlock|Backed up)$/)[0].textContent;
+
+// Try every way out. None of them may do anything while a backup or a restore runs
+const tryToLeave = async () => {
+  await step(() => mocks.events["quit-requested"]({}));
+  await step(() => mocks.events["close"]({ preventDefault: vi.fn() }));
+  for (const item of ["Disconnect", "Restart Side half to bootloader"]) {
+    await choose(item);
+  }
+};
+
+const expectNothingLeft = () => {
+  expect(mocks.destroy).not.toHaveBeenCalled();
+  expect(transportAbort.signal.aborted).toBe(false);
+  expect(isShown("Unsaved changes")).toBe(false);
+  expect(isShown("It is on USB, restart")).toBe(false);
+};
+
+// Name every request by its service and its call
+const allRequests = () =>
+  keyboard.requests.flatMap((r) =>
+    Object.entries(r).flatMap(([service, call]) =>
+      Object.keys(call as object).map((name) => `${service}.${name}`)
+    )
+  );
+
 const headerButton = (name: string) =>
   screen.getByLabelText(name).closest("button")!;
 
@@ -145,6 +190,25 @@ beforeEach(() => {
 
   keyboard = new FakeKeyboard();
   keyboard.info = infoWithBackup();
+  keyboard.info.halves = [
+    Half.fromPartial({
+      id: 0,
+      name: "Main",
+      connected: true,
+      canRestart: true,
+    }),
+    Half.fromPartial({
+      id: 1,
+      name: "Side",
+      connected: true,
+      canRestart: true,
+    }),
+  ];
+  keyboard.behaviors.push({
+    id: BACKED_UP,
+    displayName: "Backed up",
+    metadata: [],
+  });
   // Keep a second unlock key, so no warning opens
   keyboard.stored[0].bindings[1].behaviorId = UNLOCK;
 
@@ -158,7 +222,9 @@ beforeEach(() => {
 
     return command_answer(args);
   });
-  mocks.connect.mockResolvedValue({ abortController: new AbortController() });
+  mocks.destroy.mockClear();
+  transportAbort = new AbortController();
+  mocks.connect.mockResolvedValue({ abortController: transportAbort });
   mocks.create_rpc_connection.mockReturnValue(keyboard.conn);
   mocks.call_rpc.mockReset();
   mocks.call_rpc.mockImplementation(keyboard.call);
@@ -249,6 +315,56 @@ describe("a backup", () => {
 
     await editFirstKey(PLAIN);
     expect(keyboard.edits()).toHaveLength(2);
+  });
+
+  it("holds off every way out, so no Discard gets into it", async () => {
+    files.backup_save_as = () => "/x";
+    await openApp();
+    await editFirstKey();
+    const answerRead = keyboard.delay((r) => !!r.settings?.backupRead);
+    keyboard.requests.length = 0;
+
+    await backUp();
+    // Forget what opening the menu asked for
+    const before = keyboard.requests.length;
+    await tryToLeave();
+    expect(keyboard.requests).toHaveLength(before);
+    expect(isShown("Wait until the backup is done.")).toBe(true);
+    expectNothingLeft();
+    await step(answerRead);
+
+    expect(isShown(/Backup saved to \/x/)).toBe(true);
+    expect(isShown("Wait until the backup is done.")).toBe(false);
+    expect(allRequests()).not.toContain("keymap.discardChanges");
+    expect(allRequests()).not.toContain("settings.restart");
+
+    await step(() => mocks.events["quit-requested"]({}));
+    expect(isShown("Unsaved changes")).toBe(true);
+  });
+
+  it("lets the user quit when the connection is lost meanwhile", async () => {
+    await openApp();
+    keyboard.delay((r) => !!r.settings?.backupRead);
+    await backUp();
+
+    await step(() => keyboard.notifications.close());
+    await step(() => mocks.events["quit-requested"]({}));
+
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds off a quit while an edit before it is not answered", async () => {
+    files.backup_save_as = () => "/x";
+    await openApp();
+    const answerEdit = keyboard.delay((r) => !!r.keymap?.setLayerBinding);
+    await editFirstKey();
+    await backUp();
+
+    await step(() => mocks.events["quit-requested"]({}));
+    await step(answerEdit);
+
+    expect(isShown(/Backup saved to \/x/)).toBe(true);
+    expectNothingLeft();
   });
 
   it("goes to the backup folder without a dialog before an update", async () => {
@@ -417,9 +533,93 @@ describe("a restore", () => {
     expect(keyboard.edits()).toHaveLength(1);
   });
 
-  // Edit the first key, then restore a backup made before that edit
-  const editAndRestore = async (prepare: () => void) => {
+  it.each(["restoreWrite", "restoreCommit"] as const)(
+    "holds off every way out while it waits for %s",
+    async (request) => {
+      openFile(await makeFile());
+      await openApp();
+      await editFirstKey();
+      await choose("Restore from backup…");
+      const answerRequest = keyboard.delay((r) => !!r.settings?.[request]);
+      keyboard.requests.length = 0;
+
+      await answer("Restore");
+      await tryToLeave();
+      expect(
+        within(dialog()).getByText("Wait until the restore is done.")
+      ).toBeTruthy();
+      expectNothingLeft();
+      await step(answerRequest);
+
+      const requests = allRequests();
+      const end = requests.indexOf("settings.restoreCommit");
+      expect(end).toBeGreaterThan(4);
+      expect(requests.slice(0, end)).toEqual([
+        "settings.restoreBegin",
+        ...Array(end - 1).fill("settings.restoreWrite"),
+      ]);
+      expect(requests).not.toContain("settings.restart");
+      expect(isShown("The backup is restored and saved.")).toBe(true);
+      expect(isShown("Wait until the restore is done.")).toBe(false);
+      expectNothingLeft();
+    }
+  );
+
+  it("is cancelled by a quit while the question is open", async () => {
     openFile(await makeFile());
+    await openApp();
+    await editFirstKey();
+    await choose("Restore from backup…");
+
+    await step(() => mocks.events["quit-requested"]({}));
+
+    expect(dialogIsOpen()).toBe(false);
+    expect(isShown("Unsaved changes")).toBe(true);
+    await step(() =>
+      fireEvent.click(
+        within(
+          screen.getByText("Unsaved changes").closest("dialog")!
+        ).getByText("Discard")
+      )
+    );
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+    expect(requestNames()).toEqual([]);
+  });
+
+  it("takes the last result away when the next one starts", async () => {
+    const OK = "The backup is restored and saved.";
+    const NO_SPACE = /There is not enough room on the keyboard/;
+    openFile(await makeFile());
+    await openApp();
+
+    await restore();
+    expect(isShown(OK)).toBe(true);
+
+    keyboard.restoreStatus.commit = RestoreStatus.RESTORE_ERR_NO_SPACE;
+    await choose("Restore from backup…");
+    expect(isShown(OK)).toBe(false);
+    await answer("Restore");
+    expect(isShown(NO_SPACE)).toBe(true);
+
+    const file = files.backup_open;
+    openFile("something else");
+    await choose("Restore from backup…");
+    expect(isShown(NO_SPACE)).toBe(false);
+    expect(isShown("This file is not a ZMK Studio backup.")).toBe(true);
+
+    files.backup_open = file;
+    keyboard.restoreStatus.commit = undefined;
+    await restore();
+    expect(isShown("This file is not a ZMK Studio backup.")).toBe(false);
+    expect(isShown(OK)).toBe(true);
+  });
+
+  // Edit the first key, then restore a backup that holds something else for it
+  const editAndRestore = async (prepare: () => void) => {
+    const [first] = keyboard.stored[0].bindings;
+    first.behaviorId = BACKED_UP;
+    openFile(await makeFile());
+    first.behaviorId = PLAIN;
     await openApp();
     await editFirstKey();
     prepare();
@@ -486,7 +686,7 @@ describe("a restore", () => {
       await editAndRestore(prepare);
 
       expect(isShown(text)).toBe(true);
-      expect(keyboard.stored[0].bindings[0].behaviorId).toBe(UNLOCK);
+      expect(shownFirstKey()).toBe("Unlock");
       expect(keymapReads()).toBe(0);
       expect(headerButton("Undo").disabled).toBe(false);
       expect(headerButton("Save").disabled).toBe(false);
@@ -525,34 +725,39 @@ describe("a restore", () => {
   });
 
   describe("that got as far as loading settings reads them again", () => {
-    it.each<[RestoreStatus, string, boolean]>([
+    it.each<[RestoreStatus, string, string, boolean]>([
       [
         RestoreStatus.RESTORE_ERR_NO_SPACE,
         "There is not enough room on the keyboard for the backup. It uses its saved settings again.",
+        "Plain",
         false,
       ],
       [
         RestoreStatus.RESTORE_ERR_SAVE_FAILED,
         "The keyboard could not save the backup. It uses its saved settings again.",
+        "Plain",
         false,
       ],
       [
         RestoreStatus.RESTORE_ERR_NOT_SAVED,
         "The backup is in use on the keyboard but is not saved. Choose Save to try again, or Discard to go back to the saved settings.",
+        "Backed up",
         true,
       ],
       [
         RestoreStatus.RESTORE_ERR_SAVE_UNKNOWN,
         "The backup is in use on the keyboard, but it is not known whether it was saved. Do not choose Discard. Switch the keyboard off and on, connect again and check the settings.",
+        "Backed up",
         true,
       ],
       // The edit made before it is still there
       [
         RestoreStatus.RESTORE_ERR_BUSY,
         "The keyboard was busy with pressed keys. Nothing was changed. Release all keys and try again.",
+        "Unlock",
         true,
       ],
-    ])("with status %s", async (status, text, unsaved) => {
+    ])("with status %s", async (status, text, firstKey, unsaved) => {
       await editAndRestore(() => (keyboard.restoreStatus.commit = status));
 
       expect(isShown(text)).toBe(true);
@@ -560,6 +765,41 @@ describe("a restore", () => {
       expect(keymapReads()).toBe(1);
       expect(headerButton("Undo").disabled).toBe(true);
       expect(headerButton("Save").disabled).toBe(!unsaved);
+      expect(shownFirstKey()).toBe(firstKey);
+    });
+
+    it.each([
+      RestoreStatus.RESTORE_ERR_NO_SPACE,
+      RestoreStatus.RESTORE_ERR_SAVE_FAILED,
+    ])("and tells about unreadable ones, with status %s", async (status) => {
+      await editAndRestore(() => {
+        keyboard.restoreStatus.commit = status;
+        mocks.call_rpc.mockImplementation((conn, req) => {
+          if (req.settings?.restoreCommit) {
+            keyboard.info!.unreadableRecords = 1;
+          }
+
+          return keyboard.call(conn, req);
+        });
+      });
+
+      expect(
+        isShown(
+          /It uses its saved settings again\. Some of them could not be read and show their built-in version\.$/
+        )
+      ).toBe(true);
+    });
+
+    it("and does not claim that the saved ones are safe when that is not known", async () => {
+      await editAndRestore(
+        () =>
+          (keyboard.restoreStatus.commit =
+            RestoreStatus.RESTORE_ERR_SAVE_UNKNOWN)
+      );
+
+      expect(isShown(/it is not known whether it was saved/)).toBe(true);
+      expect(isShown(/storage cannot be used \(it is damaged\)/)).toBe(true);
+      expect(isShown(/Your saved settings were not deleted/)).toBe(false);
     });
   });
 
@@ -577,6 +817,21 @@ describe("a restore", () => {
       expect(isShown(NOTHING_CHANGED)).toBe(false);
       expect(keymapReads()).toBe(1);
       expect(headerButton("Undo").disabled).toBe(true);
+    });
+
+    it("does not claim after a new connection that the saved settings are safe", async () => {
+      await editAndRestore(() => failOn(isCommit, new RpcTimeoutError(10)));
+
+      const { info } = keyboard;
+      keyboard = new FakeKeyboard();
+      keyboard.info = info;
+      keyboard.info!.storageState = StorageState.STORAGE_CORRUPT;
+      mocks.create_rpc_connection.mockReturnValue(keyboard.conn);
+      mocks.call_rpc.mockImplementation(keyboard.call);
+      await click("Port");
+
+      expect(isShown(/so changes cannot be saved/)).toBe(true);
+      expect(isShown(/Your saved settings were not deleted/)).toBe(false);
     });
 
     it("does not claim anything for a status it does not know", async () => {

@@ -11,7 +11,7 @@ import {
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { readCombos } from "../combos/useCombos";
 import { readDeviceInfo } from "../device/deviceInfo";
-import { readSettingsInfo } from "../device/featureDetect";
+import { getBackupSupport, readSettingsInfo } from "../device/featureDetect";
 import { isConnectionGone, UserError } from "../rpc/errors";
 import { call_rpc } from "../rpc/logging";
 import { isRecordIntact } from "./crc32";
@@ -172,7 +172,8 @@ async function readAll(
   conn: RpcConnection
 ): Promise<Omit<Backup, "createdAt" | "reason" | "appVersion">> {
   const info = await readSettingsInfo(conn);
-  if (!info?.limits?.recordChunkBytes) {
+  const support = getBackupSupport(info);
+  if (!info || !support) {
     throw new UserError(BACKUP_NEEDS_FIRMWARE_TEXT);
   }
 
@@ -195,13 +196,13 @@ async function readAll(
   return {
     complete: isStorageComplete(info) && isStorageComplete(infoAfter),
     unsavedChanges: info.unsaved || infoAfter.unsaved,
-    keyboard: { name, serial, board: info.firmware?.board ?? "" },
+    keyboard: { name, serial, board: support.board },
     firmware: {
       buildId: info.firmware?.buildId ?? "",
       builtAt: info.firmware?.builtAt ?? 0,
       variant: info.firmware?.variant ?? "",
     },
-    layerCount: info.limits.layerCount,
+    layerCount: info.limits?.layerCount ?? 0,
     layerOrder,
     features,
     ...description,

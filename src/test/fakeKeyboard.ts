@@ -19,6 +19,7 @@ import {
   Info,
   ReadSlotsStatus,
   RestoreStatus,
+  StorageState,
   type Combo,
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
@@ -173,6 +174,8 @@ export class FakeKeyboard {
     {};
   // The records received so far, by feature and slot. Undefined without a restore
   private staged: Map<string, number[]> | undefined;
+  // What storage holds
+  private saved: ReturnType<FakeKeyboard["snapshot"]> | undefined;
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
   nextLayerId: number | undefined;
@@ -217,6 +220,21 @@ export class FakeKeyboard {
     this.notifications.enqueue({
       keymap: { unsavedChangesStatusChanged: unsaved },
     });
+  }
+
+  private snapshot() {
+    return structuredClone({
+      order: this.order,
+      stored: this.stored,
+      combos: this.combos,
+    });
+  }
+
+  private returnToSaved() {
+    const { order, stored, combos } = structuredClone(this.saved!);
+    this.order = order;
+    this.stored.splice(0, this.stored.length, ...stored);
+    this.combos = combos;
   }
 
   private encodeSlot(feature: FeatureId, slot: number): Uint8Array {
@@ -322,12 +340,17 @@ export class FakeKeyboard {
         this.setUnsaved(false);
         break;
       case RestoreStatus.RESTORE_ERR_NOT_SAVED:
+        this.loadStaged(staged, layerOrder);
+        this.setUnsaved(true);
+        break;
       case RestoreStatus.RESTORE_ERR_SAVE_UNKNOWN:
         this.loadStaged(staged, layerOrder);
+        this.info!.storageState = StorageState.STORAGE_CORRUPT;
         this.setUnsaved(true);
         break;
       case RestoreStatus.RESTORE_ERR_SAVE_FAILED:
       case RestoreStatus.RESTORE_ERR_NO_SPACE:
+        this.returnToSaved();
         this.setUnsaved(false);
         break;
     }
@@ -344,6 +367,10 @@ export class FakeKeyboard {
   private async handle(req: FakeRequest): Promise<RequestResponse> {
     await this.gates.find(([matches]) => matches(req))?.[1];
     this.requests.push(structuredClone(req));
+
+    if (!this.unsaved || !this.saved) {
+      this.saved = this.snapshot();
+    }
 
     const { behaviors, core, keymap, settings } = req;
     const answer = (resp: Partial<RequestResponse>) => ({

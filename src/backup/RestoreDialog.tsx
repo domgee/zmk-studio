@@ -1,4 +1,5 @@
 import { ConfirmDialog } from "../misc/ConfirmDialog";
+import { NoticeList } from "../misc/Notices";
 import type { Backup } from "./format";
 import { restoreQuestionText } from "./texts";
 
@@ -29,7 +30,10 @@ export const RestoreDialog = ({ question, onAnswer }: RestoreDialogProps) => {
       {question && <p>{restoreQuestionText(question.backup)}</p>}
       {question?.warnings.map((text) => <p key={text}>{text}</p>)}
       {progress !== undefined && (
-        <p role="status">Restoring… {Math.floor(progress * 100)} %</p>
+        <>
+          <p role="status">Restoring… {Math.floor(progress * 100)} %</p>
+          <NoticeList />
+        </>
       )}
     </ConfirmDialog>
   );

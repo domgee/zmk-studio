@@ -39,13 +39,14 @@ import { UndoRedoContext, useUndoRedo, type UndoRedo } from "./undoRedo";
 import { usePub, useSub } from "./usePubSub";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { isStorageBroken } from "./device/featureDetect";
+import { getBackupSupport, isStorageBroken } from "./device/featureDetect";
 import { RestartDialog } from "./device/RestartDialog";
 import { StorageWarning } from "./device/StorageWarning";
 import { restartHalf, SETTINGS_HALF_ID } from "./device/restartHalf";
 import { readUnsavedChanges } from "./guard/readUnsavedChanges";
 import { UnsavedChangesDialog } from "./guard/UnsavedChangesDialog";
 import type { GuardAction } from "./guard/unsavedGuard";
+import { useLeaveBlock } from "./guard/useLeaveBlock";
 import { useUnsavedGuard } from "./guard/useUnsavedGuard";
 import { LockStateContext } from "./rpc/LockStateContext";
 import { UnlockModal } from "./UnlockModal";
@@ -263,6 +264,8 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const [restoreTriedOn, setRestoreTriedOn] = useState<RpcConnection | null>(
     null
   );
+  // Keep this for every later connection, since a restore without an answer often ends the connection too
+  const [saveUnknown, setSaveUnknown] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showLicenseNotice, setShowLicenseNotice] = useState(false);
 
@@ -353,13 +356,28 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     reload();
   }, [reset, reload]);
 
+  const { block, mayLeave: isUnblocked } = useLeaveBlock();
+
   const {
     question: restoreQuestion,
     answerRestore,
     backUp,
     restoreFromFile,
     changeBackupFolder,
-  } = useBackup({ conn: conn.conn, readInfoAgain, startOver });
+  } = useBackup({
+    conn: conn.conn,
+    idle,
+    blockLeaving: block,
+    readInfoAgain,
+    startOver,
+    onSaveUnknown: () => setSaveUnknown(true),
+  });
+
+  // Tell whether the user can leave now. Take a restore back that only waits for the user's answer
+  const mayLeave = () => {
+    answerRestore(false);
+    return isUnblocked();
+  };
 
   // Refuse edits until the request is answered, since a later one would be saved or lost with it unseen
   const runExclusive = async (request: () => Promise<void>) => {
@@ -376,13 +394,6 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
       release();
     }
   };
-
-  // Finish the edits made before it too, so the request sees them
-  const runWhenIdle = (request: () => Promise<void>) =>
-    runExclusive(async () => {
-      await idle();
-      await request();
-    });
 
   // Ask again for the next keyboard instead of opening the dialog for it
   useEffect(() => {
@@ -429,6 +440,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
 
   const { guard, state: guardState } = useUnsavedGuard(
     {
+      mayLeave,
       hold,
       idle,
       hasUnsavedChanges: async () =>
@@ -492,13 +504,18 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           onDiscard={() => runExclusive(discard)}
           onDisconnect={() => guard.request({ kind: "disconnect" })}
           onResetSettings={() => runExclusive(resetSettings)}
-          canBackUp={!!settingsInfo?.limits?.recordChunkBytes}
-          onBackUp={() => runWhenIdle(backUp)}
-          onRestoreBackup={() => runWhenIdle(restoreFromFile)}
+          canBackUp={!!getBackupSupport(settingsInfo)}
+          onBackUp={() => runExclusive(backUp)}
+          onRestoreBackup={() => runExclusive(restoreFromFile)}
           onChangeBackupFolder={changeBackupFolder}
           halves={settingsInfo?.halves}
-          onRestart={({ id }) => setRestartHalfId(id)}
-          onMenuOpened={() => refreshInfo().catch(report)}
+          onRestart={({ id }) => mayLeave() && setRestartHalfId(id)}
+          onMenuOpened={() => {
+            // Send nothing between the requests that keep edits out
+            if (!isHeld()) {
+              refreshInfo().catch(report);
+            }
+          }}
         />
         <div>
           <SectionTabs
@@ -508,7 +525,9 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           />
           <StorageWarning
             settingsInfo={settingsInfo}
-            restoreTried={!!conn.conn && restoreTriedOn === conn.conn}
+            savedSettingsUnsure={
+              saveUnknown || (!!conn.conn && restoreTriedOn === conn.conn)
+            }
           />
         </div>
         <div

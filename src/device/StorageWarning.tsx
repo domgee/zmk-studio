@@ -4,14 +4,14 @@ import { isStorageBroken } from "./featureDetect";
 
 export interface StorageWarningProps {
   settingsInfo: Info | null | undefined;
-  // Whether the user tried to restore the stock settings on this connection
-  restoreTried: boolean;
+  // Whether the saved settings can be lost, after a try to restore the stock settings or a restore with an unknown end
+  savedSettingsUnsure: boolean;
 }
 
 // Stay until the storage works again, since nothing the user changes can be saved before that
 export const StorageWarning = ({
   settingsInfo,
-  restoreTried,
+  savedSettingsUnsure,
 }: StorageWarningProps) => {
   if (!isStorageBroken(settingsInfo)) {
     return null;
@@ -22,7 +22,7 @@ export const StorageWarning = ({
       role="alert"
       className="mx-3 mb-1 rounded p-2 bg-base-200 border border-solid border-accent"
     >
-      {storageWarningText(settingsInfo, restoreTried)}
+      {storageWarningText(settingsInfo, savedSettingsUnsure)}
     </p>
   );
 };

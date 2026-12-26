@@ -81,6 +81,19 @@ describe("checkTarget", () => {
       "This firmware cannot restore a backup. Update the firmware first.",
     ],
     [
+      "a firmware without a board id, also for a backup without one",
+      () => {
+        info.firmware!.board = "";
+        backup.keyboard.board = "";
+      },
+      "This firmware cannot restore a backup. Update the firmware first.",
+    ],
+    [
+      "a backup without a board id",
+      () => (backup.keyboard.board = ""),
+      "This backup is for another keyboard model (unknown).",
+    ],
+    [
       "a backup of another board",
       () => (backup.keyboard.board = "other"),
       "This backup is for another keyboard model (other).",

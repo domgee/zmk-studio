@@ -26,6 +26,8 @@ export type GuardState =
   | { phase: "leaving"; action: GuardAction };
 
 export interface GuardDeps {
+  // Tell whether nothing runs that must not be cut off. It tells the user what does
+  mayLeave: () => boolean;
   // Take over what the user typed in a field but did not confirm
   commitInput: () => void;
   // Refuse new edits until the returned function is called
@@ -92,6 +94,10 @@ export function createUnsavedGuard(deps: GuardDeps): UnsavedGuard {
     async request(action) {
       // Finish the action that is already being decided first
       if (state.phase !== "idle") {
+        return;
+      }
+
+      if (!deps.mayLeave()) {
         return;
       }
 

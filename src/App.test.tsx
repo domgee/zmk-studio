@@ -269,12 +269,14 @@ describe("App", () => {
   });
 
   it.each([
-    ["offers backup and restore", 160, null],
-    ["offers no backup and no restore without a chunk size", 0, "true"],
-  ])("%s", async (_name, recordChunkBytes, disabled) => {
+    ["offers backup and restore", 160, "testboard", null],
+    ["offers neither without a chunk size", 0, "testboard", "true"],
+    ["offers neither without a board id", 160, "", "true"],
+  ])("%s", async (_name, recordChunkBytes, board, disabled) => {
     await openApp(() => {
       keyboard.info = infoWithBackup();
       keyboard.info.limits!.recordChunkBytes = recordChunkBytes;
+      keyboard.info.firmware!.board = board;
     });
 
     await openMenu();

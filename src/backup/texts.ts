@@ -26,6 +26,10 @@ export const DAMAGED_TEXT =
 export const RESTORE_NEEDS_FIRMWARE_TEXT =
   "This firmware cannot restore a backup. Update the firmware first.";
 
+export const WAIT_FOR_BACKUP_TEXT = "Wait until the backup is done.";
+
+export const WAIT_FOR_RESTORE_TEXT = "Wait until the restore is done.";
+
 const UNREADABLE_RECORDS_TEXT =
   "Some saved settings on the keyboard could not be read, so a restore is not possible. Install the firmware that saved them again, or clear the storage with Restore Stock Settings, which deletes them.";
 
@@ -141,7 +145,17 @@ export function restoreResultText(
     return restoreBlockedText(info) ?? REFUSED_TEXT;
   }
 
-  return STATUS_TEXTS[status] ?? REFUSED_TEXT;
+  const text = STATUS_TEXTS[status] ?? REFUSED_TEXT;
+
+  // The keyboard uses the built-in version of a saved record that it cannot read
+  const isBackToSaved =
+    status === RestoreStatus.RESTORE_ERR_NO_SPACE ||
+    status === RestoreStatus.RESTORE_ERR_SAVE_FAILED;
+  if (isBackToSaved && info && info.unreadableRecords > 0) {
+    return `${text} Some of them could not be read and show their built-in version.`;
+  }
+
+  return text;
 }
 
 export interface FileError {

@@ -9,12 +9,12 @@ import { StorageWarning } from "./StorageWarning";
 
 const show = (
   info: Partial<Info> | null | undefined,
-  restoreTried = false
+  savedSettingsUnsure = false
 ) => {
   render(
     <StorageWarning
       settingsInfo={info && Info.fromPartial(info)}
-      restoreTried={restoreTried}
+      savedSettingsUnsure={savedSettingsUnsure}
     />
   );
   return screen.queryByRole("alert")?.textContent;

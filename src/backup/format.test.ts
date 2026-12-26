@@ -169,12 +169,7 @@ describe("parseBackup refuses", () => {
     ["a changed mark for incomplete", (f) => (f.complete = false)],
     ["another checksum", (f) => (f.sha256 = "0".repeat(64))],
     ["a missing checksum", (f) => delete f.sha256],
-    [
-      "a record with a wrong CRC",
-      (f) => (f.features[0].records["2"] = "01039242ccb6"),
-    ],
     ["a record that is no hex", (f) => (f.features[0].records["2"] = "xy")],
-    ["an empty record", (f) => (f.features[0].records["2"] = "")],
     [
       "a slot that is no number",
       (f) => (f.features[0].records["a"] = RECORD_A),
@@ -190,6 +185,19 @@ describe("parseBackup refuses", () => {
     ["version 0", (f) => (f.version = 0)],
   ])("%s", async (_name, change) => {
     await expect(parseBackup(await changed(change))).rejects.toThrow(
+      DAMAGED_TEXT
+    );
+  });
+
+  // Build the file from the wrong record, so its checksum is right
+  it.each([
+    ["with a wrong CRC", Uint8Array.of(1, 3, ...record(1, 2).slice(2))],
+    ["without content", new Uint8Array()],
+  ])("a record %s behind a right checksum", async (_name, wrong) => {
+    const original = backup();
+    original.features[0].records.set(1, wrong);
+
+    await expect(parseBackup(await buildBackup(original))).rejects.toThrow(
       DAMAGED_TEXT
     );
   });

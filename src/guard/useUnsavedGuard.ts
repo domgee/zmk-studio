@@ -13,6 +13,7 @@ export function useUnsavedGuard(
 
   const [guard] = useState(() =>
     createUnsavedGuard({
+      mayLeave: () => latest.current.mayLeave(),
       commitInput: () => {
         // Number fields commit when they lose the focus
         if (document.activeElement instanceof HTMLElement) {

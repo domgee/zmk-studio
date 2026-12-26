@@ -35,6 +35,7 @@ function setUp({ unsaved = true } = {}) {
     log.push("release");
   });
   const deps = {
+    mayLeave: vi.fn(() => true),
     commitInput: vi.fn(() => {
       log.push("commit");
     }),
@@ -72,6 +73,16 @@ describe.each(actions)("the guard on $kind $half", (action) => {
       `proceed ${action.kind}`,
       "release",
     ]);
+    expect(guard.getState()).toEqual({ phase: "idle" });
+  });
+
+  it("does nothing while something runs that must not be cut off", async () => {
+    const { guard, log, deps } = setUp();
+    deps.mayLeave.mockReturnValue(false);
+
+    await guard.request(action);
+
+    expect(log).toEqual([]);
     expect(guard.getState()).toEqual({ phase: "idle" });
   });
 

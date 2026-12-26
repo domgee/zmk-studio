@@ -138,3 +138,9 @@ const TOUCHED = [
 export const mayHaveChanged = (result: RestoreResult) =>
   result.kind === "unknown" ||
   (result.kind === "answered" && TOUCHED.includes(result.status));
+
+// Tell whether the keyboard can have saved the backup, or lost what it had saved before, without saying so
+export const isSaveUnknown = (result: RestoreResult) =>
+  result.kind === "unknown" ||
+  (result.kind === "answered" &&
+    result.status === RestoreStatus.RESTORE_ERR_SAVE_UNKNOWN);
