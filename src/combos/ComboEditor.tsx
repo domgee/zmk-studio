@@ -1,13 +1,18 @@
-import { useEffect, useState } from "react";
 import type { Limits } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
 import type { BehaviorMap } from "../device/useDeviceData";
-import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
+import { BindingEditor } from "../dualFunction/BindingEditor";
 import {
-  clamp,
+  type DualFunctionKeys,
+  isDualFunction,
+  type KeyOutput,
+} from "../dualFunction/model";
+import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
+import { MsField } from "../misc/MsField";
+import {
   defaultIdleMs,
   hasLayer,
   layersToMask,
+  outputOf,
   removedLayerIds,
   setLayer,
   type Combo,
@@ -18,48 +23,6 @@ const FIELD_CLASS = "flex flex-col gap-1";
 const BUTTON_CLASS =
   "rounded bg-base-100 hover:bg-base-300 disabled:opacity-50 px-3 py-1";
 
-interface MsFieldProps {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (value: number) => void;
-}
-
-// Take the number when the user leaves the field or presses Enter, so half a number is never used
-const MsField = ({ label, value, min, max, onChange }: MsFieldProps) => {
-  const [text, setText] = useState(value.toString());
-
-  useEffect(() => setText(value.toString()), [value]);
-
-  const commit = () => {
-    const entered = Math.round(parseFloat(text));
-    const accepted = Number.isNaN(entered) ? value : clamp(entered, min, max);
-
-    setText(accepted.toString());
-    if (accepted !== value) {
-      onChange(accepted);
-    }
-  };
-
-  return (
-    <label>
-      {label}{" "}
-      <input
-        type="number"
-        className="w-20 h-8 px-1 rounded"
-        min={min}
-        max={max}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => e.key === "Enter" && commit()}
-      />{" "}
-      ms
-    </label>
-  );
-};
-
 export interface ComboEditorProps {
   // Not set for a draft
   slot?: number;
@@ -68,6 +31,8 @@ export interface ComboEditorProps {
   warnings: string[];
   layers: NamedLayer[];
   behaviors: BehaviorMap;
+  // Undefined when the firmware has none
+  dualFunctions: DualFunctionKeys | undefined;
   limits: Limits;
   onChange: (update: ComboUpdate) => void;
   onDelete: () => void;
@@ -80,6 +45,7 @@ export const ComboEditor = ({
   warnings,
   layers,
   behaviors,
+  dualFunctions,
   limits,
   onChange,
   onDelete,
@@ -95,6 +61,12 @@ export const ComboEditor = ({
   const title = isDraft || slot === undefined ? "New combo" : `Combo ${slot + 1}`;
   const set = (fields: Partial<Combo>) =>
     onChange((current) => ({ ...current, ...fields }));
+  const setOutput = (output: KeyOutput) =>
+    set(
+      isDualFunction(output)
+        ? { output }
+        : { binding: output, output: undefined }
+    );
   const setLayers = (change: (mask: number) => number) =>
     onChange((current) => ({
       ...current,
@@ -136,14 +108,14 @@ export const ComboEditor = ({
 
       <fieldset className={FIELD_CLASS}>
         <legend>Output</legend>
-        <BehaviorBindingPicker
-          binding={combo.binding}
-          behaviors={Object.values(behaviors)}
+        <BindingEditor
+          output={outputOf(combo)}
+          behaviors={behaviors}
           layers={layers}
-          onBindingChanged={(binding) => set({ binding })}
-          onIncompleteBinding={
-            isDraft ? (binding) => set({ binding }) : undefined
-          }
+          dualFunctions={dualFunctions}
+          dualFunctionNote="A dual-function output of a combo uses the global timing."
+          onChange={setOutput}
+          onIncomplete={isDraft ? setOutput : undefined}
         />
       </fieldset>
 

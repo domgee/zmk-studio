@@ -5,7 +5,7 @@ import {
   type RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import {
-  type FeatureId,
+  FeatureId,
   type Info,
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
@@ -42,6 +42,27 @@ export function hasFeature(
 ): boolean {
   return !!info?.features.some((f) => f.id === id);
 }
+
+const DUAL_FUNCTION_FORMAT = 1;
+
+// Tell whether the firmware has dual-function keys and their options in the format this app knows
+export const supportsDualFunction = (
+  info: Info | null | undefined
+): info is Info =>
+  [
+    FeatureId.FEATURE_KEY_ACTIONS,
+    FeatureId.FEATURE_HOLD_TAP_GLOBAL,
+    FeatureId.FEATURE_HOLD_TAP_POSITIONS,
+  ].every((id) =>
+    info?.features.some(
+      (f) => f.id === id && f.formatVersion === DUAL_FUNCTION_FORMAT
+    )
+  );
+
+export const slotCountOf = (
+  info: Info | null | undefined,
+  id: FeatureId
+): number => info?.features.find((f) => f.id === id)?.slotCount ?? 0;
 
 // Get what a backup and a restore need from the firmware, or undefined when it can do neither.
 // Require a board id, since a backup could go to another keyboard model without it

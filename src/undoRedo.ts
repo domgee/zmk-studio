@@ -24,6 +24,12 @@ export interface UndoRedo {
   canRedo: boolean;
   // Forget the history. An action that is still running is not recorded either
   reset: () => void;
+  // Forget the history from inside an action, which is still recorded itself
+  clearOlderHistory: () => void;
+  // Get a number that changes whenever the history is forgotten
+  historyId: () => number;
+  // Call back in the queue right before every action, undo and redo, until the returned function is called
+  onActionStart: (cb: () => void) => () => void;
   // Get the layers whose removal can still be undone
   removedLayerIds: () => number[];
   // Refuse new actions, undo and redo until the returned function is called. Actions started before still finish
@@ -42,6 +48,8 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
   const pending = useRef(0);
   const generation = useRef(0);
   const holds = useRef(0);
+  const historyNumber = useRef(0);
+  const startCallbacks = useRef(new Set<() => void>());
   const [status, setStatus] = useState({
     canUndo: false,
     canRedo: false,
@@ -72,6 +80,7 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
         const startedIn = generation.current;
 
         try {
+          startCallbacks.current.forEach((cb) => cb());
           const record = await action();
 
           if (record && startedIn === generation.current) {
@@ -119,11 +128,12 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
         return null;
       }
 
-      const [{ undoCb, ...action }, ...rest] = undoStack.current;
+      const [entry] = undoStack.current;
+      const { undoCb, ...action } = entry;
       await undoCb();
 
       return () => {
-        undoStack.current = rest;
+        undoStack.current = undoStack.current.filter((e) => e !== entry);
         redoStack.current = [action, ...redoStack.current];
       };
     });
@@ -135,25 +145,40 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
         return null;
       }
 
-      const [action, ...rest] = redoStack.current;
+      const [action] = redoStack.current;
       const undoCb = await action.doCb();
       if (!undoCb) {
         return null;
       }
 
       return () => {
-        redoStack.current = rest;
+        // The redo can have cleared the older history
+        redoStack.current = redoStack.current.filter((a) => a !== action);
         undoStack.current = [{ ...action, undoCb }, ...undoStack.current];
       };
     });
   }, [enqueue]);
 
-  const reset = useCallback(() => {
-    generation.current++;
+  const clearOlderHistory = useCallback(() => {
+    historyNumber.current++;
     undoStack.current = [];
     redoStack.current = [];
     updateStatus();
   }, [updateStatus]);
+
+  const reset = useCallback(() => {
+    generation.current++;
+    clearOlderHistory();
+  }, [clearOlderHistory]);
+
+  const historyId = useCallback(() => historyNumber.current, []);
+
+  const onActionStart = useCallback((cb: () => void) => {
+    startCallbacks.current.add(cb);
+    return () => {
+      startCallbacks.current.delete(cb);
+    };
+  }, []);
 
   const hold = useCallback(() => {
     holds.current++;
@@ -188,17 +213,38 @@ export function useUndoRedo(onError: (e: unknown) => void): UndoRedo {
       undo,
       redo,
       reset,
+      clearOlderHistory,
+      historyId,
+      onActionStart,
       removedLayerIds,
       hold,
       isHeld,
       idle,
       ...status,
     }),
-    [doIt, undo, redo, reset, removedLayerIds, hold, isHeld, idle, status]
+    [
+      doIt,
+      undo,
+      redo,
+      reset,
+      clearOlderHistory,
+      historyId,
+      onActionStart,
+      removedLayerIds,
+      hold,
+      isHeld,
+      idle,
+      status,
+    ]
   );
 }
 
 export const UndoRedoContext = createContext<Pick<
   UndoRedo,
-  "doIt" | "reset" | "removedLayerIds"
+  | "doIt"
+  | "reset"
+  | "clearOlderHistory"
+  | "historyId"
+  | "onActionStart"
+  | "removedLayerIds"
 > | null>(null);

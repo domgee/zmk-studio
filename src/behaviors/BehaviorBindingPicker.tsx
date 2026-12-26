@@ -12,6 +12,8 @@ export interface BehaviorBindingPickerProps {
   onBindingChanged: (binding: BehaviorBinding) => void;
   // Called while the choice still lacks a valid parameter
   onIncompleteBinding?: (binding: BehaviorBinding) => void;
+  // Called when the user chooses a behavior, before its parameters are known
+  onBehaviorChosen?: (behaviorId: number) => void;
 }
 
 export const BehaviorBindingPicker = ({
@@ -20,6 +22,7 @@ export const BehaviorBindingPicker = ({
   behaviors,
   onBindingChanged,
   onIncompleteBinding,
+  onBehaviorChosen,
 }: BehaviorBindingPickerProps) => {
   const [behaviorId, setBehaviorId] = useState(binding.behaviorId);
   const [param1, setParam1] = useState<number | undefined>(binding.param1);
@@ -87,9 +90,11 @@ export const BehaviorBindingPicker = ({
           value={behaviorId}
           className="h-8 rounded"
           onChange={(e) => {
-            setBehaviorId(parseInt(e.target.value));
+            const chosen = parseInt(e.target.value);
+            setBehaviorId(chosen);
             setParam1(0);
             setParam2(0);
+            onBehaviorChosen?.(chosen);
           }}
         >
           {!metadata && <option value={behaviorId}>Unknown</option>}

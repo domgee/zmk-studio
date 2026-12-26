@@ -16,7 +16,9 @@ import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type { Keymap } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
+import type { ComboSlots } from "../combos/model";
 import { useCombos } from "../combos/useCombos";
+import { useKeyActions } from "../dualFunction/useKeyActions";
 import { useNotices } from "../misc/Notices";
 import { ConnectionContext } from "../rpc/ConnectionContext";
 import { LockStateContext } from "../rpc/LockStateContext";
@@ -210,7 +212,7 @@ function useSettingsInfo() {
 
         if (info.unreadableRecords > 0) {
           notify(
-            "Some saved layers or combos could not be read. They show their built-in version."
+            "Some saved settings could not be read. They show their built-in version."
           );
         }
       }
@@ -282,7 +284,17 @@ export function useDeviceData() {
   const behaviors = useBehaviors();
   const layouts = useLayouts();
   const keymap = useKeymap();
-  const combos = useCombos(info.settingsInfo);
+  const confirmedCombos = useRef<ComboSlots | undefined>();
+  const keyActions = useKeyActions(
+    info.settingsInfo,
+    keymap.getKeymap,
+    confirmedCombos
+  );
+  const combos = useCombos(
+    info.settingsInfo,
+    confirmedCombos,
+    keyActions.placeOutput
+  );
   const unsaved = useUnsaved(info.settingsInfo);
   const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
 
@@ -302,6 +314,7 @@ export function useDeviceData() {
     behaviors,
     ...layouts,
     ...keymap,
+    ...keyActions,
     ...combos,
     ...unsaved,
     selectedLayerIndex,

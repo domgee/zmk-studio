@@ -346,7 +346,8 @@ describe("App", () => {
         expect(keyboard.edits().length).toBe(1);
         expect(commands()).toEqual([name.toLowerCase()]);
 
-        await editFirstKey(PLAIN);
+        // A discard brings back the old key
+        await editFirstKey(firstKey() === PLAIN ? UNLOCK : PLAIN);
         expect(keyboard.edits().length).toBe(2);
       }
     );
@@ -471,7 +472,7 @@ describe("App", () => {
 
       for (const text of [
         "The last save was cut off, so check your latest changes.",
-        "Some saved layers or combos could not be read. They show their built-in version.",
+        "Some saved settings could not be read. They show their built-in version.",
       ]) {
         // The closed unlock dialog lists the notices too
         const line = screen.getAllByText(text)[0].closest("li")!;

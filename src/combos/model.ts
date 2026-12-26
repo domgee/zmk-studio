@@ -8,8 +8,14 @@ import {
   type Slot,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import type { BehaviorMap } from "../device/useDeviceData";
+import type { DualFunction, KeyOutput } from "../dualFunction/model";
+import { clamp } from "../misc/clamp";
 
-export type Combo = ComboMessage & { binding: BehaviorBinding };
+export type Combo = ComboMessage & {
+  binding: BehaviorBinding;
+  // A tap and hold that the keyboard does not have yet. It replaces the binding once it is written
+  output?: DualFunction;
+};
 
 // One entry per slot of the keyboard. A free slot is undefined
 export type ComboSlots = readonly (Combo | undefined)[];
@@ -45,6 +51,9 @@ export const toRequest = (slot: number, combo: Combo | undefined): Request =>
     ? { writeSlot: { feature: FeatureId.FEATURE_COMBOS, slot, combo } }
     : { clearSlot: { feature: FeatureId.FEATURE_COMBOS, slot } };
 
+export const outputOf = ({ binding, output }: Combo): KeyOutput =>
+  output ?? binding;
+
 export function lowestFreeSlot(combos: ComboSlots): number | undefined {
   const slot = combos.findIndex((c) => !c);
   return slot === -1 ? undefined : slot;
@@ -67,9 +76,6 @@ export const removedLayerIds = (mask: number, layerIds: number[]) =>
   Array.from({ length: 32 }, (_, id) => id).filter(
     (id) => hasLayer(mask, id) && !layerIds.includes(id)
   );
-
-export const clamp = (value: number, min: number, max: number) =>
-  Math.min(Math.max(value, min), max);
 
 export const defaultIdleMs = (limits: Limits) =>
   clamp(NEW_COMBO_IDLE_MS, 0, limits.comboIdleMaxMs);

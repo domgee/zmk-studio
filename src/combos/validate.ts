@@ -1,5 +1,5 @@
-import { validateBinding } from "../behaviors/parameters";
 import type { BehaviorMap } from "../device/useDeviceData";
+import { isValidAction } from "../dualFunction/model";
 import type { NamedLayer } from "../keyboard/namedLayers";
 import { COMBO_MIN_KEYS, hasLayer, type Combo, type ComboSlots } from "./model";
 
@@ -7,20 +7,12 @@ export const hasEnoughKeys = ({ keyPositions }: Pick<Combo, "keyPositions">) =>
   keyPositions.length >= COMBO_MIN_KEYS;
 
 export function hasValidOutput(
-  { binding }: Pick<Combo, "binding">,
+  { binding, output }: Pick<Combo, "binding" | "output">,
   behaviors: BehaviorMap,
   layerIds: number[]
 ): boolean {
-  const behavior = behaviors[binding.behaviorId];
-  return (
-    !!behavior &&
-    validateBinding(
-      behavior.metadata,
-      layerIds,
-      binding.param1,
-      binding.param2
-    )
-  );
+  const actions = output ? [output.tap, output.hold] : [binding];
+  return actions.every((a) => isValidAction(a, behaviors, layerIds));
 }
 
 const haveSameKeys = (a: Combo, b: Combo) =>
@@ -59,7 +51,7 @@ export function comboWarnings({
   }
 
   const { behaviorId } = combo.binding;
-  if (!behaviors[behaviorId]) {
+  if (!combo.output && !behaviors[behaviorId]) {
     const id = behaviorId.toString(16).toUpperCase().padStart(4, "0");
     warnings.push(
       `This firmware does not have this combo's output (behavior 0x${id}). The combo is off until you choose another output.`

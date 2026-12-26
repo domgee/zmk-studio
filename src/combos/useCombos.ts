@@ -1,4 +1,5 @@
 import {
+  type MutableRefObject,
   useCallback,
   useContext,
   useEffect,
@@ -15,12 +16,13 @@ import {
   ReadSlotsStatus,
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import type { KeptSlot, PlaceOutput } from "../dualFunction/useKeyActions";
 import { useNotices } from "../misc/Notices";
 import { ConnectionContext } from "../rpc/ConnectionContext";
 import { ConnectionClosedError, UserError } from "../rpc/errors";
 import { LockStateContext } from "../rpc/LockStateContext";
 import { call_rpc } from "../rpc/logging";
-import { UndoRedoContext } from "../undoRedo";
+import { UndoRedoContext, type UndoCallback } from "../undoRedo";
 import {
   CLEAR_ERROR_TEXT,
   COMBO_GONE_TEXT,
@@ -81,15 +83,18 @@ const applyWrites = (combos: ComboSlots | undefined, writes: PendingWrite[]) =>
   );
 
 // Hold the combos of the keyboard. They are undefined until they are read, and when the keyboard lacks the feature
-export function useCombos(settingsInfo: Info | null | undefined) {
+export function useCombos(
+  settingsInfo: Info | null | undefined,
+  // Holds what the keyboard confirmed, so a queued write sees what the one before it left behind
+  latestConfirmed: MutableRefObject<ComboSlots | undefined>,
+  placeOutput: PlaceOutput
+) {
   const connection = useContext(ConnectionContext);
   const lockState = useContext(LockStateContext);
   const doIt = useContext(UndoRedoContext)?.doIt;
   const { notify, report } = useNotices();
 
-  // What the keyboard confirmed. Keep it in a ref too, so a queued write sees what the one before it left behind
   const [confirmed, setConfirmedState] = useState<ComboSlots | undefined>();
-  const latestConfirmed = useRef(confirmed);
   const [pendingWrites, setPendingWrites] = useState<PendingWrite[]>([]);
   const latestWrites = useRef(pendingWrites);
   const [combosFailed, setCombosFailed] = useState(false);
@@ -102,10 +107,13 @@ export function useCombos(settingsInfo: Info | null | undefined) {
     settingsInfo?.features.find((f) => f.id === FeatureId.FEATURE_COMBOS)
       ?.slotCount ?? 0;
 
-  const setConfirmed = useCallback((value: ComboSlots | undefined) => {
-    latestConfirmed.current = value;
-    setConfirmedState(value);
-  }, []);
+  const setConfirmed = useCallback(
+    (value: ComboSlots | undefined) => {
+      latestConfirmed.current = value;
+      setConfirmedState(value);
+    },
+    [latestConfirmed]
+  );
 
   // Read the combos and allow no edits meanwhile. Call it after a change that the keyboard may have carried over to them
   const refreshCombos = useCallback(async () => {
@@ -176,20 +184,23 @@ export function useCombos(settingsInfo: Info | null | undefined) {
       const { current } = latestConfirmed;
       setConfirmed(current && withSlot(current, slot, combo));
     },
-    [connection, setConfirmed]
+    [connection, latestConfirmed, setConfirmed]
   );
 
-  const readSlot = useCallback((slot: number) => {
-    if (!latestConnection.current.conn) {
-      throw new ConnectionClosedError();
-    }
+  const readSlot = useCallback(
+    (slot: number) => {
+      if (!latestConnection.current.conn) {
+        throw new ConnectionClosedError();
+      }
 
-    if (!latestConfirmed.current) {
-      throw new UserError("The combos are not read from the keyboard yet.");
-    }
+      if (!latestConfirmed.current) {
+        throw new UserError("The combos are not read from the keyboard yet.");
+      }
 
-    return latestConfirmed.current[slot];
-  }, []);
+      return latestConfirmed.current[slot];
+    },
+    [latestConfirmed]
+  );
 
   const undoWrite = useCallback(
     async (slot: number, old: Combo | undefined) => {
@@ -210,6 +221,32 @@ export function useCombos(settingsInfo: Info | null | undefined) {
     [readSlot, sendCombo, track]
   );
 
+  // Send a combo, after its tap and hold when it has new ones, and get how to undo both
+  const writeCombo = useCallback(
+    async (
+      slot: number,
+      old: Combo | undefined,
+      next: Combo | undefined,
+      kept: KeptSlot
+    ): Promise<UndoCallback> => {
+      if (!next?.output) {
+        await sendCombo(slot, next);
+        return () => undoWrite(slot, old);
+      }
+
+      const { output, ...combo } = next;
+      const { binding, undo } = await placeOutput(output, old?.binding, kept);
+      // An edit of the output changes nothing else in the combo
+      if (undo) {
+        return undo;
+      }
+
+      await sendCombo(slot, { ...combo, binding });
+      return () => undoWrite(slot, old);
+    },
+    [placeOutput, sendCombo, undoWrite]
+  );
+
   // Queue a write. When it is not applied, get the combo as it was shown, with the edits made meanwhile
   const queueWrite = useCallback(
     async (
@@ -225,6 +262,7 @@ export function useCombos(settingsInfo: Info | null | undefined) {
       const write: PendingWrite = { slot, apply, isNew, refused: false };
       let untrack: (() => void) | undefined = track(write);
       let shown: Combo | undefined;
+      const kept: KeptSlot = {};
 
       const refuse = () => {
         write.refused = true;
@@ -252,8 +290,7 @@ export function useCombos(settingsInfo: Info | null | undefined) {
             throw new UserError(COMBO_GONE_TEXT);
           }
 
-          await sendCombo(slot, apply(old));
-          return () => undoWrite(slot, old);
+          return await writeCombo(slot, old, apply(old), kept);
         } catch (e) {
           refuse();
           throw e;
@@ -271,7 +308,7 @@ export function useCombos(settingsInfo: Info | null | undefined) {
 
       return { done: !!done, shown };
     },
-    [doIt, readSlot, sendCombo, track, undoWrite]
+    [doIt, latestConfirmed, readSlot, track, writeCombo]
   );
 
   // Put a new combo in the lowest slot that no other write uses. The promise gives back a combo that was refused
@@ -290,7 +327,7 @@ export function useCombos(settingsInfo: Info | null | undefined) {
       );
       return { slot, refused };
     },
-    [notify, queueWrite]
+    [latestConfirmed, notify, queueWrite]
   );
 
   // Change a combo from what it is when the write runs, and tell whether it was applied

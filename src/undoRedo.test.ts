@@ -178,6 +178,67 @@ describe("useUndoRedo", () => {
     expect(history.current).toMatchObject({ held: false, canUndo: true });
   });
 
+  it("records an action that clears the older history, also as a redo", async () => {
+    const { history } = setUp();
+    let clears = false;
+    const log: string[] = [];
+    const add = (name: string) =>
+      act(() =>
+        history.current.doIt(async () => {
+          if (clears) {
+            history.current.clearOlderHistory();
+          }
+
+          return async () => {
+            log.push(name);
+          };
+        })
+      );
+
+    await add("first");
+    await add("second");
+    await add("third");
+    const oldId = history.current.historyId();
+    await act(() => history.current.undo());
+    await act(() => history.current.undo());
+    log.length = 0;
+
+    clears = true;
+    await act(() => history.current.redo());
+    expect(history.current.historyId()).not.toBe(oldId);
+    expect(history.current).toMatchObject({ canUndo: true, canRedo: false });
+
+    await act(() => history.current.undo());
+    expect(log).toEqual(["second"]);
+    expect(history.current).toMatchObject({ canUndo: false, canRedo: true });
+  });
+
+  it("calls back in the queue before every action, undo and redo", async () => {
+    const { history } = setUp();
+    const log: string[] = [];
+    const stop = history.current.onActionStart(() => log.push("start"));
+    const action = async () => {
+      log.push("do");
+      return async () => {
+        log.push("undo");
+      };
+    };
+
+    await act(async () => {
+      history.current.doIt(action);
+      history.current.doIt(action);
+      history.current.undo();
+      await history.current.redo();
+    });
+    stop();
+    await act(() => history.current.undo());
+
+    expect(log).toEqual([
+      ...["start", "do", "start", "do", "start", "undo", "start", "do"],
+      "undo",
+    ]);
+  });
+
   it("does not record an action that was not applied", async () => {
     const { history, onError } = setUp();
 

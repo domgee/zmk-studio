@@ -7,6 +7,7 @@ import type { Limits } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { bindingLabel } from "../behaviors/bindingLabel";
 import { useDevice } from "../device/DeviceContext";
 import type { BehaviorMap } from "../device/useDeviceData";
+import type { DualFunctionKeys } from "../dualFunction/model";
 import { KeyPositionPicker } from "../keyboard/KeyPositionPicker";
 import { renderLayerKey } from "../keyboard/layoutKeyPositions";
 import { namedLayers, type NamedLayer } from "../keyboard/namedLayers";
@@ -20,6 +21,7 @@ export const CombosSection = () => {
   const {
     settingsInfo,
     behaviors,
+    dualFunctions,
     layouts,
     selectedPhysicalLayoutIndex,
     keymap,
@@ -77,6 +79,7 @@ export const CombosSection = () => {
       keymap={keymap}
       layers={layers}
       behaviors={behaviors}
+      dualFunctions={dualFunctions}
       editor={editor}
       // The index is one too high until the removal of the last layer is rendered
       layerIndex={Math.min(selectedLayerIndex, keymap.layers.length - 1)}
@@ -91,6 +94,7 @@ interface CombosProps {
   keymap: Keymap;
   layers: NamedLayer[];
   behaviors: BehaviorMap;
+  dualFunctions: DualFunctionKeys | undefined;
   editor: ReturnType<typeof useComboEditor>;
   layerIndex: number;
 }
@@ -102,6 +106,7 @@ const Combos = ({
   keymap,
   layers,
   behaviors,
+  dualFunctions,
   editor,
   layerIndex,
 }: CombosProps) => {
@@ -166,6 +171,7 @@ const Combos = ({
               warnings={comboWarnings({ ...selected, combos, layers, behaviors })}
               layers={layers}
               behaviors={behaviors}
+              dualFunctions={dualFunctions}
               limits={limits}
               onChange={change}
               onDelete={remove}

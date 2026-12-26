@@ -21,7 +21,13 @@ import {
   UserError,
 } from "../rpc/errors";
 import { UndoRedoContext } from "../undoRedo";
-import { BehaviorBindingPicker } from "../behaviors/BehaviorBindingPicker";
+import { BindingEditor } from "../dualFunction/BindingEditor";
+import {
+  isDualFunction,
+  type KeyOutput,
+  slotBinding,
+} from "../dualFunction/model";
+import type { KeptSlot } from "../dualFunction/useKeyActions";
 import { useNotices } from "../misc/Notices";
 import { useDevice } from "../device/DeviceContext";
 import { ConfirmDialog } from "../misc/ConfirmDialog";
@@ -53,6 +59,8 @@ export default function Keyboard() {
     selectedLayerIndex,
     setSelectedLayerIndex,
     refreshCombos,
+    dualFunctions,
+    placeOutput,
   } = useDevice();
 
   const [keymapScale, setKeymapScale] = useLocalStorageState<LayoutZoom>("keymapScale", "auto", {
@@ -140,7 +148,7 @@ export default function Keyboard() {
   );
 
   const doUpdateBinding = useCallback(
-    (binding: BehaviorBinding) => {
+    (output: KeyOutput) => {
       if (!keymap || selectedKeyPosition === undefined) {
         console.error(
           "Can't update binding without a selected key position and loaded keymap"
@@ -150,6 +158,7 @@ export default function Keyboard() {
 
       const layerId = keymap.layers[selectedLayerIndex].id;
       const keyPosition = selectedKeyPosition;
+      const kept: KeptSlot = {};
 
       async function setBinding(newBinding: BehaviorBinding) {
         const resp = await callKeymap({
@@ -177,7 +186,12 @@ export default function Keyboard() {
 
           if (
             !confirmed &&
-            losesUnlockKey({ layerId, keyPosition, binding })
+            losesUnlockKey({
+              layerId,
+              keyPosition,
+              // An unlock key as a tap or hold does not count, so any slot will do here
+              binding: isDualFunction(output) ? slotBinding(0) : output,
+            })
           ) {
             // Leave the queue while the user decides
             setUnlockWarning({
@@ -185,6 +199,11 @@ export default function Keyboard() {
               goOn: () => update(true),
             });
             return null;
+          }
+
+          const { binding, undo } = await placeOutput(output, oldBinding, kept);
+          if (undo) {
+            return undo;
           }
 
           await setBinding(binding);
@@ -204,6 +223,7 @@ export default function Keyboard() {
       getKeymap,
       keymap,
       losesUnlockKey,
+      placeOutput,
       resetPicker,
       undoRedo,
       selectedLayerIndex,
@@ -483,13 +503,14 @@ export default function Keyboard() {
         </div>
       )}
       {keymap && selectedBinding && (
-        <div className="p-2 col-start-2 row-start-2 bg-base-200">
-          <BehaviorBindingPicker
-            key={pickerVersion}
-            binding={selectedBinding}
-            behaviors={Object.values(behaviors)}
+        <div className="p-2 col-start-2 row-start-2 bg-base-200 max-h-[50vh] overflow-auto">
+          <BindingEditor
+            key={`${keymap.layers[selectedLayerIndex].id}-${selectedKeyPosition}-${pickerVersion}`}
+            output={selectedBinding}
+            behaviors={behaviors}
             layers={namedLayers(keymap)}
-            onBindingChanged={doUpdateBinding}
+            dualFunctions={dualFunctions}
+            onChange={doUpdateBinding}
           />
         </div>
       )}

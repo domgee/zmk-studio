@@ -16,18 +16,31 @@ import {
   BackupReadStatus,
   ClearSlotResponse,
   FeatureId,
+  type HoldTapOptions,
   Info,
+  type KeyActions,
   ReadSlotsStatus,
   RestoreStatus,
   StorageState,
+  type Slot,
   type Combo,
   WriteSlotResponse,
+  type WriteSlotRequest,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { crc32 } from "../backup/crc32";
+import {
+  KEY_ACTIONS_ID,
+  KEY_PRESS_ID,
+  LAYER_TAP_ID,
+  MOD_TAP_ID,
+  MOMENTARY_LAYER_ID,
+} from "../behaviors/behaviorIds";
 
 export const PLAIN = 1;
 export const UNLOCK = 2;
-export const KEY_PRESS = 3;
+export const KEY_PRESS = KEY_PRESS_ID;
+// A hold-tap of the keymap file, which can be neither a tap nor a hold
+export const KEYMAP_FILE_HOLD_TAP = 7;
 
 type FakeRequest = Omit<Request, "requestId">;
 
@@ -40,19 +53,46 @@ const describeBehavior = (
   displayName: string
 ): GetBehaviorDetailsResponse => ({ id, displayName, metadata: [] });
 
+const KEY_PARAMETER = {
+  name: "Key",
+  hidUsage: { keyboardMax: 255, consumerMax: 4095 },
+};
+const LAYER_PARAMETER = { name: "Layer", layerId: {} };
+
 // Add this to the behaviors of a keyboard to use it
 export const LAYER_TAP: GetBehaviorDetailsResponse = {
-  id: 4,
+  id: LAYER_TAP_ID,
   displayName: "Layer-Tap",
-  metadata: [
-    {
-      param1: [{ name: "Layer", layerId: {} }],
-      param2: [
-        { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 4095 } },
-      ],
-    },
-  ],
+  metadata: [{ param1: [LAYER_PARAMETER], param2: [KEY_PARAMETER] }],
 };
+
+const KEY_ACTIONS_SLOTS = 3;
+
+// Add these to the behaviors of a keyboard with dual-function keys
+export const DUAL_FUNCTION_BEHAVIORS: GetBehaviorDetailsResponse[] = [
+  LAYER_TAP,
+  {
+    id: MOD_TAP_ID,
+    displayName: "Mod-Tap",
+    metadata: [{ param1: [KEY_PARAMETER], param2: [KEY_PARAMETER] }],
+  },
+  {
+    id: MOMENTARY_LAYER_ID,
+    displayName: "Momentary Layer",
+    metadata: [{ param1: [LAYER_PARAMETER], param2: [] }],
+  },
+  {
+    id: KEY_ACTIONS_ID,
+    displayName: "Dual-function",
+    metadata: [
+      {
+        param1: [{ name: "Slot", range: { min: 0, max: KEY_ACTIONS_SLOTS - 1 } }],
+        param2: [],
+      },
+    ],
+  },
+  { id: KEYMAP_FILE_HOLD_TAP, displayName: "Magic", metadata: [] },
+];
 
 const isSameBinding = (a: BehaviorBinding, b: BehaviorBinding | undefined) =>
   a.behaviorId === b?.behaviorId &&
@@ -105,6 +145,59 @@ export const infoWithBackup = () =>
     },
   });
 
+const HOLD_TAP_LIMITS = {
+  keyActionsMax: 2,
+  holdTapHoldMinMs: 10,
+  holdTapHoldMaxMs: 1500,
+  holdTapQuickTapMaxMs: 700,
+  holdTapPriorIdleMaxMs: 800,
+  holdTapFlowMaxMs: 240,
+};
+
+// Describe a firmware with dual-function keys, whose sizes differ from those of the real keyboards
+export function infoWithDualFunction(): Info {
+  const info = infoWithBackup();
+
+  return Info.fromPartial({
+    ...info,
+    features: [
+      ...info.features,
+      {
+        id: FeatureId.FEATURE_KEY_ACTIONS,
+        formatVersion: 1,
+        slotCount: KEY_ACTIONS_SLOTS,
+      },
+      { id: FeatureId.FEATURE_HOLD_TAP_GLOBAL, formatVersion: 1, slotCount: 1 },
+      {
+        id: FeatureId.FEATURE_HOLD_TAP_POSITIONS,
+        formatVersion: 1,
+        slotCount: KEY_COUNT,
+      },
+    ],
+    limits: { ...info.limits, ...HOLD_TAP_LIMITS },
+    keyActionRefusedBehaviors: [
+      MOD_TAP_ID,
+      LAYER_TAP_ID,
+      KEY_ACTIONS_ID,
+      KEYMAP_FILE_HOLD_TAP,
+    ],
+  });
+}
+
+const USE_GLOBAL = 3;
+const USE_GLOBAL_MS = 0xffff;
+
+const defaultOptions = (): HoldTapOptions => ({
+  mode: 0,
+  chordalHold: 0,
+  speculativeHold: 0,
+  retroTapping: 0,
+  holdMs: 200,
+  quickTapMs: 0,
+  priorIdleMs: 0,
+  flowMs: 0,
+});
+
 const ORDER_BYTES = 32;
 const NO_LAYER = 0xff;
 
@@ -139,9 +232,7 @@ export class FakeKeyboard {
       ...describeBehavior(KEY_PRESS, "Key Press"),
       metadata: [
         {
-          param1: [
-            { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 4095 } },
-          ],
+          param1: [KEY_PARAMETER],
           param2: [],
         },
       ],
@@ -163,9 +254,12 @@ export class FakeKeyboard {
   // Called when a half gets the restart command
   onRestart: (half: number) => void = () => {};
   combos = new Map<number, Combo>();
-  // Outputs this firmware lacks, remembered per slot since the combos were loaded
-  private missingOutputs = new Map<number, BehaviorBinding>();
-  // Set to refuse the next write, clear or read of combos
+  keyActions = new Map<number, KeyActions>();
+  holdTapGlobal = defaultOptions();
+  holdTapPositions = new Map<number, HoldTapOptions>();
+  // Outputs, taps and holds this firmware lacks, remembered per place since they were loaded
+  private missingBindings = new Map<string, BehaviorBinding>();
+  // Set to refuse the next write, clear or read of slots
   writeStatus: WriteSlotResponse | undefined;
   clearStatus: ClearSlotResponse | undefined;
   readStatus: ReadSlotsStatus | undefined;
@@ -229,14 +323,166 @@ export class FakeKeyboard {
       order: this.order,
       stored: this.stored,
       combos: this.combos,
+      // A save drops the taps and holds that nothing refers to. The keyboard keeps them until it restarts
+      keyActions: new Map(
+        [...this.keyActions].filter(([slot]) => this.isReferenced(slot))
+      ),
+      holdTapGlobal: this.holdTapGlobal,
+      holdTapPositions: this.holdTapPositions,
     });
   }
 
+  private isReferenced(slot: number) {
+    return [
+      ...this.order.flatMap((id) => this.stored[id].bindings),
+      ...[...this.combos.values()].map((c) => c.binding),
+    ].some((b) => b?.behaviorId === KEY_ACTIONS_ID && b.param1 === slot);
+  }
+
   private returnToSaved() {
-    const { order, stored, combos } = structuredClone(this.saved!);
-    this.order = order;
+    const { stored, ...rest } = structuredClone(this.saved!);
     this.stored.splice(0, this.stored.length, ...stored);
-    this.combos = combos;
+    Object.assign(this, rest);
+  }
+
+  private isTakenBinding(
+    place: string,
+    binding: BehaviorBinding,
+    refused: number[] = []
+  ) {
+    return (
+      !refused.includes(binding.behaviorId) &&
+      (!this.isMissing(binding) ||
+        isSameBinding(binding, this.missingBindings.get(place)))
+    );
+  }
+
+  private rememberMissing(place: string, binding: BehaviorBinding) {
+    if (this.isMissing(binding) && !this.missingBindings.has(place)) {
+      this.missingBindings.set(place, binding);
+    }
+  }
+
+  private readSlots(feature: FeatureId): Slot[] {
+    switch (feature) {
+      case FeatureId.FEATURE_KEY_ACTIONS:
+        return [...this.keyActions].map(([slot, keyActions]) => {
+          this.rememberMissing(`tap ${slot}`, keyActions.tap!);
+          this.rememberMissing(`hold ${slot}`, keyActions.hold!);
+          return { slot, keyActions };
+        });
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+        return [{ slot: 0, holdTapOptions: this.holdTapGlobal }];
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+        return [...this.holdTapPositions].map(([slot, holdTapOptions]) => ({
+          slot,
+          holdTapOptions,
+        }));
+      default:
+        return [...this.combos].map(([slot, combo]) => {
+          this.rememberMissing(`combo ${slot}`, combo.binding!);
+          return { slot, combo };
+        });
+    }
+  }
+
+  private checkOptions(
+    options: HoldTapOptions,
+    isPosition: boolean
+  ): WriteSlotResponse {
+    const { holdTapHoldMinMs, ...max } = this.info!.limits!;
+    const choices = [0, 1, ...(isPosition ? [USE_GLOBAL] : [])];
+    const switches = [
+      options.chordalHold,
+      options.speculativeHold,
+      options.retroTapping,
+    ];
+    if (
+      ![...choices, 2].includes(options.mode) ||
+      !switches.every((s) => choices.includes(s))
+    ) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS;
+    }
+
+    const isInRange = (value: number, low: number, high: number) =>
+      (isPosition && value === USE_GLOBAL_MS) || (value >= low && value <= high);
+    return isInRange(options.holdMs, holdTapHoldMinMs, max.holdTapHoldMaxMs) &&
+      isInRange(options.quickTapMs, 0, max.holdTapQuickTapMaxMs) &&
+      isInRange(options.priorIdleMs, 0, max.holdTapPriorIdleMaxMs) &&
+      (isPosition || isInRange(options.flowMs, 0, max.holdTapFlowMaxMs))
+      ? WriteSlotResponse.WRITE_OK
+      : WriteSlotResponse.WRITE_ERR_INVALID_TIMING;
+  }
+
+  // Check a write like the firmware does, and carry it out when it is fine
+  private writeSlot(request: WriteSlotRequest): WriteSlotResponse {
+    const { feature, slot, combo, keyActions, holdTapOptions } =
+      structuredClone(request);
+    const { features, keyActionRefusedBehaviors } = this.info!;
+    const slotCount = features.find((f) => f.id === feature)?.slotCount;
+    // The tests of older features describe their firmware without slot counts
+    if (slotCount && slot >= slotCount) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_SLOT;
+    }
+
+    switch (feature) {
+      case FeatureId.FEATURE_KEY_ACTIONS: {
+        if (!keyActions?.tap || !keyActions.hold) {
+          return WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS;
+        }
+
+        const { tap, hold } = keyActions;
+        const refused = keyActionRefusedBehaviors;
+        if (
+          !this.isTakenBinding(`tap ${slot}`, tap, refused) ||
+          !this.isTakenBinding(`hold ${slot}`, hold, refused)
+        ) {
+          return WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR;
+        }
+
+        this.keyActions.set(slot, keyActions);
+        return WriteSlotResponse.WRITE_OK;
+      }
+
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS: {
+        const isPosition = feature === FeatureId.FEATURE_HOLD_TAP_POSITIONS;
+        const status = this.checkOptions(holdTapOptions!, isPosition);
+        if (status === WriteSlotResponse.WRITE_OK) {
+          if (isPosition) {
+            this.holdTapPositions.set(slot, holdTapOptions!);
+          } else {
+            this.holdTapGlobal = holdTapOptions!;
+          }
+        }
+
+        return status;
+      }
+
+      default:
+        if (!this.isTakenBinding(`combo ${slot}`, combo!.binding!)) {
+          return WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR;
+        }
+
+        this.combos.set(slot, combo!);
+        return WriteSlotResponse.WRITE_OK;
+    }
+  }
+
+  private clearSlot(feature: FeatureId, slot: number) {
+    switch (feature) {
+      case FeatureId.FEATURE_KEY_ACTIONS:
+        this.keyActions.delete(slot);
+        break;
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+        this.holdTapGlobal = defaultOptions();
+        break;
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+        this.holdTapPositions.delete(slot);
+        break;
+      default:
+        this.combos.delete(slot);
+    }
   }
 
   private encodeSlot(feature: FeatureId, slot: number): Uint8Array {
@@ -246,8 +492,16 @@ export class FakeKeyboard {
         : new Uint8Array();
     }
 
-    const combo = this.combos.get(slot);
-    return combo ? encodeRecord(combo) : new Uint8Array();
+    const { combos, keyActions, holdTapPositions, holdTapGlobal } =
+      this.snapshot();
+    const record = {
+      [FeatureId.FEATURE_COMBOS]: combos.get(slot),
+      [FeatureId.FEATURE_KEY_ACTIONS]: keyActions.get(slot),
+      [FeatureId.FEATURE_HOLD_TAP_GLOBAL]: holdTapGlobal,
+      [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: holdTapPositions.get(slot),
+    }[feature as number];
+
+    return record ? encodeRecord(record) : new Uint8Array();
   }
 
   private backupRead(feature: FeatureId, slot: number, offset: number) {
@@ -316,13 +570,29 @@ export class FakeKeyboard {
       Object.assign(layer, { name: `L${layer.id}`, bindings: plainKeys() })
     );
     this.combos.clear();
+    this.keyActions.clear();
+    this.holdTapPositions.clear();
+    this.holdTapGlobal = defaultOptions();
 
     for (const [key, record] of staged) {
       const [feature, slot] = key.split(":").map(Number);
-      if (feature === FeatureId.FEATURE_KEYMAP) {
-        this.stored[slot] = decodeRecord(record);
-      } else {
-        this.combos.set(slot, decodeRecord(record));
+      const value = decodeRecord(record);
+
+      switch (feature) {
+        case FeatureId.FEATURE_KEYMAP:
+          this.stored[slot] = value;
+          break;
+        case FeatureId.FEATURE_KEY_ACTIONS:
+          this.keyActions.set(slot, value);
+          break;
+        case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+          this.holdTapGlobal = value;
+          break;
+        case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+          this.holdTapPositions.set(slot, value);
+          break;
+        default:
+          this.combos.set(slot, value);
       }
     }
   }
@@ -466,10 +736,7 @@ export class FakeKeyboard {
       }
 
       if (settings.readSlots) {
-        const slots = [...this.combos].map(([slot, combo]) => ({
-          slot,
-          combo: structuredClone(combo),
-        }));
+        const { feature, start, count } = settings.readSlots;
         const status = this.readStatus ?? 0;
         this.readStatus = undefined;
 
@@ -477,27 +744,19 @@ export class FakeKeyboard {
           return answer({ settings: { readSlots: { status, slots: [] } } });
         }
 
-        for (const { slot, combo } of slots) {
-          if (this.isMissing(combo.binding!) && !this.missingOutputs.has(slot)) {
-            this.missingOutputs.set(slot, combo.binding!);
-          }
-        }
-
-        return answer({ settings: { readSlots: { status, slots } } });
+        const slots = this.readSlots(feature).filter(
+          ({ slot }) => slot >= start && slot < start + count
+        );
+        return answer({
+          settings: { readSlots: { status, slots: structuredClone(slots) } },
+        });
       }
 
       if (settings.writeSlot) {
-        const { slot, combo } = settings.writeSlot;
-        const isRefused =
-          this.isMissing(combo!.binding!) &&
-          !isSameBinding(combo!.binding!, this.missingOutputs.get(slot));
-        const status =
-          this.writeStatus ??
-          (isRefused ? WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR : 0);
+        const status = this.writeStatus ?? this.writeSlot(settings.writeSlot);
         this.writeStatus = undefined;
 
         if (status === 0) {
-          this.combos.set(slot, structuredClone(combo!));
           this.setUnsaved(true);
         }
 
@@ -509,7 +768,7 @@ export class FakeKeyboard {
         this.clearStatus = undefined;
 
         if (status === 0) {
-          this.combos.delete(settings.clearSlot.slot);
+          this.clearSlot(settings.clearSlot.feature, settings.clearSlot.slot);
           this.setUnsaved(true);
         }
 
@@ -586,6 +845,7 @@ export class FakeKeyboard {
     }
 
     if (keymap?.discardChanges) {
+      this.returnToSaved();
       this.setUnsaved(false);
       return answer({ keymap: { discardChanges: true } });
     }
@@ -657,10 +917,17 @@ export class FakeKeyboard {
     throw new Error(`Unexpected request ${JSON.stringify(req)}`);
   }
 
-  // Get the requests that change a combo
-  comboEdits() {
+  // Get the requests that change a combo, a tap and hold or an option
+  slotEdits() {
     return this.requests.flatMap(({ settings }) =>
       settings?.writeSlot || settings?.clearSlot ? settings : []
+    );
+  }
+
+  comboEdits() {
+    return this.slotEdits().filter(
+      ({ writeSlot, clearSlot }) =>
+        (writeSlot ?? clearSlot)?.feature === FeatureId.FEATURE_COMBOS
     );
   }
 
