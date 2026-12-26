@@ -154,13 +154,21 @@ mod tests {
 
     #[test]
     fn everything_embedded_is_valid() {
+        let mut build_ids = Vec::new();
+
         for embedded in EMBEDDED {
             let facts = BoardFacts::parse(embedded.facts).unwrap();
 
             if let Some(firmware) = embedded.firmware {
                 let checked = check(firmware, std::slice::from_ref(&facts)).unwrap();
                 assert_eq!(checked.board, facts.board);
+                build_ids.push(checked.identity.build_id);
             }
+        }
+
+        // Set by scripts/build-app of the workspace, which must not go on when the firmware did not get in
+        if let Ok(expected) = std::env::var("EXPECTED_FIRMWARE_BUILD_ID") {
+            assert_eq!(build_ids, [expected]);
         }
     }
 }

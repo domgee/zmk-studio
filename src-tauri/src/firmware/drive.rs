@@ -16,6 +16,7 @@ const CURRENT_FILE: &str = "CURRENT.UF2";
 pub struct Volumes {
     pub root: PathBuf,
     pub device_of: fn(&Path) -> io::Result<u64>,
+    pub device_of_file: fn(&File) -> io::Result<u64>,
 }
 
 impl Default for Volumes {
@@ -23,6 +24,7 @@ impl Default for Volumes {
         Self {
             root: PathBuf::from("/Volumes"),
             device_of,
+            device_of_file,
         }
     }
 }
@@ -35,8 +37,20 @@ fn device_of(path: &Path) -> io::Result<u64> {
     Ok(fs::symlink_metadata(path)?.dev())
 }
 
+#[cfg(unix)]
+fn device_of_file(file: &File) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    Ok(file.metadata()?.dev())
+}
+
 #[cfg(not(unix))]
 fn device_of(_: &Path) -> io::Result<u64> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(unix))]
+fn device_of_file(_: &File) -> io::Result<u64> {
     Err(ErrorKind::Unsupported.into())
 }
 
@@ -46,6 +60,7 @@ pub struct Drive {
     /// Names the mount path and the device, so another drive under the same name has another id
     pub id: String,
     pub path: PathBuf,
+    device: u64,
 }
 
 /// The drives that were found for one half
@@ -55,9 +70,11 @@ pub enum HalfDrives {
     One(Drive),
     /// More than one drive may belong to the half, so none is written
     Two,
-    /// A drive has the name of the half, but not its family
+    /// A drive has the name of the half, but the family of another one
     Foreign,
     PermissionDenied,
+    /// A drive with the name of the half is there but cannot be read, for example while it comes or goes
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,6 +96,7 @@ impl ScannedHalf {
             HalfDrives::Two => "two",
             HalfDrives::Foreign => "foreign",
             HalfDrives::PermissionDenied => "permission_denied",
+            HalfDrives::Unreadable => "unreadable",
         };
         let drive_id = match &drives {
             HalfDrives::One(drive) => Some(drive.id.clone()),
@@ -99,7 +117,6 @@ enum Candidate {
     Own(Drive),
     Foreign,
     Blocked,
-    /// It has the right name but cannot be read, for example while it comes or goes
     Unreadable,
 }
 
@@ -115,7 +132,8 @@ impl Volumes {
                 let drives = match &names {
                     Ok(names) => self.drives_of(half, names),
                     Err(e) if is_blocked(e) => HalfDrives::PermissionDenied,
-                    Err(_) => HalfDrives::None,
+                    // Never claim that a drive is gone when nobody could look
+                    Err(_) => HalfDrives::Unreadable,
                 };
 
                 ScannedHalf::new(board, half, drives)
@@ -124,11 +142,14 @@ impl Volumes {
     }
 
     fn folder_names(&self) -> io::Result<Vec<String>> {
-        let entries = fs::read_dir(&self.root)?;
+        let names = fs::read_dir(&self.root)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
 
-        Ok(entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
+        // The names of the drives are plain text, so another name is not one of them
+        Ok(names
+            .into_iter()
+            .filter_map(|name| name.into_string().ok())
             .collect())
     }
 
@@ -154,6 +175,7 @@ impl Volumes {
             Some(drive) if own.is_empty() && !blocked && !unreadable => HalfDrives::One(drive),
             Some(_) => HalfDrives::Two,
             None if blocked => HalfDrives::PermissionDenied,
+            None if unreadable => HalfDrives::Unreadable,
             None if foreign => HalfDrives::Foreign,
             None => HalfDrives::None,
         }
@@ -168,26 +190,37 @@ impl Volumes {
         };
 
         // A folder that a drive left behind lies on the same device as its parent
-        if (self.device_of)(&self.root).ok()? == device {
-            return None;
+        match (self.device_of)(&self.root) {
+            Ok(root_device) if root_device == device => return None,
+            Ok(_) => {}
+            Err(_) => return Some(Candidate::Unreadable),
         }
 
         if let Err(e) = fs::metadata(path.join(INFO_FILE)) {
             return candidate_of_error(&e);
         }
 
-        match read_first_block(&path.join(CURRENT_FILE)) {
-            Ok(block) if block_family(&block) == Some(family) => Some(Candidate::Own(Drive {
-                id: format!("{device:x}:{}", path.display()),
-                path,
-            })),
-            Ok(_) => Some(Candidate::Foreign),
-            // Without this file the family is not known
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) => {
-                Some(Candidate::Foreign)
-            }
-            Err(e) => candidate_of_error(&e),
+        let shown_family = match read_first_block(&path.join(CURRENT_FILE)) {
+            Ok(block) => block_family(&block),
+            // Accept a drive that shows no firmware, else a half with broken firmware could not be repaired
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) => None,
+            Err(e) => return candidate_of_error(&e),
+        };
+
+        if shown_family.is_some_and(|shown| shown != family) {
+            return Some(Candidate::Foreign);
         }
+
+        Some(Candidate::Own(Drive {
+            id: format!("{device:x}:{}", path.display()),
+            path,
+            device,
+        }))
+    }
+
+    /// Tell whether an open file lies on the drive that a scan found
+    pub fn is_on_drive(&self, file: &File, drive: &Drive) -> bool {
+        (self.device_of_file)(file).is_ok_and(|device| device == drive.device)
     }
 
     /// Tell whether a path lies on the drive of a bootloader, also when its last folders do not exist yet
@@ -262,11 +295,52 @@ pub mod fake {
         }))
     }
 
+    // Ask the system where the open file lies, so a swapped folder shows as it would on a real drive
+    #[cfg(target_os = "macos")]
+    fn path_of_file(file: &File) -> io::Result<PathBuf> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut path = vec![0_u8; libc::PATH_MAX as usize];
+        // SAFETY: The buffer has the size the call asks for
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+
+        path.truncate(path.iter().position(|byte| *byte == 0).unwrap());
+        Ok(std::ffi::OsString::from_vec(path).into())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn path_of_file(file: &File) -> io::Result<PathBuf> {
+        use std::os::fd::AsRawFd;
+
+        fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    }
+
+    #[cfg(not(unix))]
+    fn path_of_file(_: &File) -> io::Result<PathBuf> {
+        Err(ErrorKind::Unsupported.into())
+    }
+
+    fn fake_device_of_file(file: &File) -> io::Result<u64> {
+        fake_device(&path_of_file(file)?)
+    }
+
+    pub fn drive_at(path: &Path) -> Drive {
+        Drive {
+            id: String::new(),
+            path: path.to_path_buf(),
+            device: fake_device(path).unwrap_or(0),
+        }
+    }
+
     pub fn volumes(root: &Path) -> Volumes {
         // Resolve links as is_bootloader_drive does, since the temporary folder lies behind one on macOS
         Volumes {
             root: root.canonicalize().unwrap(),
             device_of: fake_device,
+            device_of_file: fake_device_of_file,
         }
     }
 
@@ -371,10 +445,7 @@ mod tests {
     fn a_second_drive_that_cannot_be_read_counts() {
         let root = tempdir().unwrap();
         add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
-        let unreadable = add_drive(root.path(), "TESTLHBOOT 1", LEFT, 2);
-        fs::remove_file(unreadable.join(CURRENT_FILE)).unwrap();
-        // Reading a folder as a file fails
-        fs::create_dir(unreadable.join(CURRENT_FILE)).unwrap();
+        make_unreadable(&add_drive(root.path(), "TESTLHBOOT 1", LEFT, 2));
 
         assert_eq!(scan(&root)[0], HalfDrives::Two);
     }
@@ -383,10 +454,59 @@ mod tests {
     fn foreign_family() {
         let root = tempdir().unwrap();
         add_drive(root.path(), "TESTLHBOOT", RIGHT, 1);
-        let empty = add_drive(root.path(), "TESTRHBOOT", RIGHT, 2);
-        fs::write(empty.join(CURRENT_FILE), "").unwrap();
+        add_drive(root.path(), "TESTRHBOOT", 0x3333_CCCC, 2);
 
         assert_eq!(scan(&root), [HalfDrives::Foreign, HalfDrives::Foreign]);
+    }
+
+    #[test]
+    fn finds_a_half_that_shows_no_firmware() {
+        for content in [
+            None,
+            Some(vec![]),
+            Some(vec![0; 100]),
+            Some(vec![0xFF; 512]),
+        ] {
+            let root = tempdir().unwrap();
+            let drive = add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
+            fs::remove_file(drive.join(CURRENT_FILE)).unwrap();
+            if let Some(content) = content {
+                fs::write(drive.join(CURRENT_FILE), content).unwrap();
+            }
+
+            assert_eq!(path_of(&scan(&root)[0]), drive);
+        }
+    }
+
+    // Make reading the drive fail, since a folder cannot be read as a file
+    fn make_unreadable(drive: &Path) {
+        fs::remove_file(drive.join(CURRENT_FILE)).unwrap();
+        fs::create_dir(drive.join(CURRENT_FILE)).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_drive_is_not_none() {
+        let root = tempdir().unwrap();
+        make_unreadable(&add_drive(root.path(), "TESTLHBOOT", LEFT, 1));
+        // The unreadable one may be the right one, so a foreign one does not settle it
+        add_drive(root.path(), "TESTLHBOOT 1", RIGHT, 2);
+
+        assert_eq!(scan(&root), [HalfDrives::Unreadable, HalfDrives::None]);
+        assert_eq!(
+            serde_json::to_value(&volumes(root.path()).scan(&[board()])[0]).unwrap(),
+            serde_json::json!({ "board": "test", "half": 0, "status": "unreadable", "driveId": null })
+        );
+    }
+
+    #[test]
+    fn nothing_is_none_when_the_folder_of_the_drives_cannot_be_read() {
+        let root = tempdir().unwrap();
+        let mut volumes = volumes(root.path());
+        volumes.root.push("gone");
+
+        for found in volumes.scan(&[board()]) {
+            assert_eq!(found.drives, HalfDrives::Unreadable);
+        }
     }
 
     #[test]

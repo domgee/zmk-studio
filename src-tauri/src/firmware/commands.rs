@@ -51,6 +51,16 @@ pub enum ChosenFile {
     },
 }
 
+/// What the frontend asks to copy
+struct WriteRequest {
+    board: String,
+    half: u8,
+    drive_id: String,
+    use_chosen: bool,
+    /// The build the user saw, so another file never takes its place unnoticed
+    build_id: String,
+}
+
 #[derive(Clone, Serialize)]
 struct WriteProgress {
     half: u8,
@@ -137,10 +147,7 @@ impl FirmwareState {
     /// Copy the firmware of a half to its drive, when that is still the one drive the frontend saw
     fn write(
         &self,
-        board: &str,
-        half: u8,
-        drive_id: &str,
-        use_chosen: bool,
+        request: &WriteRequest,
         progress: impl FnMut(usize, usize),
     ) -> Result<WriteOutcome, String> {
         let _copying = match self.copying.try_lock() {
@@ -152,29 +159,34 @@ impl FirmwareState {
             }
         };
 
-        let firmware = if use_chosen {
+        let firmware = if request.use_chosen {
             lock(&self.chosen).clone()
         } else {
-            self.bundled.get(board).cloned()
+            self.bundled.get(&request.board).cloned()
         };
         let firmware = firmware
-            .filter(|firmware| firmware.board == board)
+            .filter(|firmware| firmware.board == request.board)
             .ok_or("There is no firmware for this keyboard")?;
+
+        if firmware.identity.build_id != request.build_id {
+            return Err("The firmware is another build than the one shown".to_string());
+        }
+
         let blocks = firmware
-            .blocks(half)
+            .blocks(request.half)
             .ok_or("The firmware has no such half")?;
 
         let found = self
             .scan()
             .into_iter()
-            .find(|found| found.board == board && found.half == half);
+            .find(|found| found.board == request.board && found.half == request.half);
         let drive = match found.map(|found| found.drives) {
-            Some(HalfDrives::One(drive)) if drive.id == drive_id => drive,
+            Some(HalfDrives::One(drive)) if drive.id == request.drive_id => drive,
             Some(HalfDrives::PermissionDenied) => return Ok(WriteOutcome::PermissionDenied),
             _ => return Ok(WriteOutcome::DriveChanged),
         };
 
-        Ok(write_half(&drive.path, blocks, progress))
+        Ok(write_half(&self.volumes, &drive, blocks, progress))
     }
 }
 
@@ -225,15 +237,21 @@ pub async fn firmware_write(
     half: u8,
     drive_id: String,
     use_chosen: bool,
+    build_id: String,
     app_handle: AppHandle,
 ) -> Result<WriteOutcome, String> {
+    let request = WriteRequest {
+        board,
+        half,
+        drive_id,
+        use_chosen,
+        build_id,
+    };
+
     blocking(move || {
-        app_handle.state::<FirmwareState>().write(
-            &board,
-            half,
-            &drive_id,
-            use_chosen,
-            |written, total| {
+        app_handle
+            .state::<FirmwareState>()
+            .write(&request, |written, total| {
                 if let Err(e) = app_handle.emit(
                     "firmware_write_progress",
                     WriteProgress {
@@ -244,8 +262,7 @@ pub async fn firmware_write(
                 ) {
                     println!("Failed to report the progress: {}", e);
                 }
-            },
-        )
+            })
     })
     .await?
 }
@@ -282,6 +299,24 @@ mod tests {
         }
     }
 
+    const BUILD_ID: &str = "11111111.22222222.33333333";
+
+    fn request(half: u8, drive_id: &str) -> WriteRequest {
+        WriteRequest {
+            board: "test".to_string(),
+            half,
+            drive_id: drive_id.to_string(),
+            use_chosen: false,
+            build_id: BUILD_ID.to_string(),
+        }
+    }
+
+    fn write(state: &FirmwareState, request: WriteRequest) -> Result<WriteOutcome, String> {
+        state.write(&request, |_, _| {})
+    }
+
+    const COMPLETE: WriteOutcome = WriteOutcome::Complete { synced: true };
+
     fn written_file(drive: &Path) -> Option<Vec<u8>> {
         std::fs::read(drive.join("FW.UF2")).ok()
     }
@@ -294,11 +329,11 @@ mod tests {
         let state = state(&root);
         let mut seen = Vec::new();
 
-        let outcome = state.write("test", 1, &drive_id(&state, 1), false, |written, total| {
+        let outcome = state.write(&request(1, &drive_id(&state, 1)), |written, total| {
             seen.push((written, total))
         });
 
-        assert_eq!(outcome, Ok(WriteOutcome::Complete));
+        assert_eq!(outcome, Ok(COMPLETE));
         assert_eq!(
             written_file(&right),
             Some(uf2_blocks(RIGHT, START, &image(1, "studio")))
@@ -315,18 +350,21 @@ mod tests {
         let id = drive_id(&state, 0);
         state.choose("file.uf2".to_string(), &valid_file());
 
-        assert_eq!(
-            state.write("test", 0, &id, false, |_, _| {}),
-            Ok(WriteOutcome::Complete)
-        );
+        assert_eq!(write(&state, request(0, &id)), Ok(COMPLETE));
         assert_eq!(
             written_file(&left),
             Some(uf2_blocks(LEFT, START, &bundled_left()))
         );
 
         assert_eq!(
-            state.write("test", 0, &id, true, |_, _| {}),
-            Ok(WriteOutcome::Complete)
+            write(
+                &state,
+                WriteRequest {
+                    use_chosen: true,
+                    ..request(0, &id)
+                }
+            ),
+            Ok(COMPLETE)
         );
         assert_eq!(
             written_file(&left),
@@ -344,14 +382,14 @@ mod tests {
         // Put another keyboard's drive in its place, then add a second one
         std::fs::write(drive.join(".mounted"), "2").unwrap();
         assert_eq!(
-            state.write("test", 0, &id, false, |_, _| {}),
+            write(&state, request(0, &id)),
             Ok(WriteOutcome::DriveChanged)
         );
 
         let id = drive_id(&state, 0);
         let second = add_drive(root.path(), "TESTLHBOOT 1", LEFT, 3);
         assert_eq!(
-            state.write("test", 0, &id, false, |_, _| {}),
+            write(&state, request(0, &id)),
             Ok(WriteOutcome::DriveChanged)
         );
 
@@ -364,7 +402,7 @@ mod tests {
         let drive = add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
         let state = state(&root);
 
-        let outcome = state.write("test", 1, &drive_id(&state, 0), false, |_, _| {});
+        let outcome = write(&state, request(1, &drive_id(&state, 0)));
 
         assert_eq!(outcome, Ok(WriteOutcome::DriveChanged));
         assert_eq!(written_file(&drive), None);
@@ -380,7 +418,7 @@ mod tests {
         std::fs::remove_file(drive.join(".mounted")).unwrap();
 
         assert_eq!(
-            state.write("test", 0, &id, false, |_, _| {}),
+            write(&state, request(0, &id)),
             Ok(WriteOutcome::DriveChanged)
         );
         assert_eq!(written_file(&drive), None);
@@ -393,11 +431,56 @@ mod tests {
         let state = state(&root);
         let id = drive_id(&state, 0);
 
-        assert!(state.write("other", 0, &id, false, |_, _| {}).is_err());
-        assert!(state.write("test", 2, &id, false, |_, _| {}).is_err());
-        assert!(
-            state.write("test", 0, &id, true, |_, _| {}).is_err(),
-            "no file is chosen yet"
+        let other_board = WriteRequest {
+            board: "other".to_string(),
+            ..request(0, &id)
+        };
+        // No file is chosen yet
+        let chosen = WriteRequest {
+            use_chosen: true,
+            ..request(0, &id)
+        };
+
+        for request in [other_board, chosen, request(2, &id)] {
+            assert!(write(&state, request).is_err());
+        }
+
+        assert_eq!(written_file(&drive), None);
+    }
+
+    #[test]
+    fn write_refuses_another_build_than_the_one_shown() {
+        let root = tempdir().unwrap();
+        let drive = add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
+        let state = state(&root);
+        let id = drive_id(&state, 0);
+        state.choose("file.uf2".to_string(), &valid_file());
+
+        for use_chosen in [false, true] {
+            let request = WriteRequest {
+                use_chosen,
+                build_id: "44444444.22222222.33333333".to_string(),
+                ..request(0, &id)
+            };
+
+            assert!(write(&state, request).is_err());
+        }
+
+        assert_eq!(written_file(&drive), None);
+    }
+
+    #[test]
+    fn write_refuses_a_drive_that_cannot_be_read() {
+        let root = tempdir().unwrap();
+        let drive = add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
+        let state = state(&root);
+        let id = drive_id(&state, 0);
+        std::fs::remove_file(drive.join("CURRENT.UF2")).unwrap();
+        std::fs::create_dir(drive.join("CURRENT.UF2")).unwrap();
+
+        assert_eq!(
+            write(&state, request(0, &id)),
+            Ok(WriteOutcome::DriveChanged)
         );
         assert_eq!(written_file(&drive), None);
     }
@@ -409,15 +492,12 @@ mod tests {
         let state = state(&root);
         let id = drive_id(&state, 0);
 
-        let outcome = state.write("test", 0, &id, false, |_, _| {
-            assert!(state.write("test", 0, &id, false, |_, _| {}).is_err());
+        let outcome = state.write(&request(0, &id), |_, _| {
+            assert!(write(&state, request(0, &id)).is_err());
         });
 
-        assert_eq!(outcome, Ok(WriteOutcome::Complete));
-        assert_eq!(
-            state.write("test", 0, &id, false, |_, _| {}),
-            Ok(WriteOutcome::Complete)
-        );
+        assert_eq!(outcome, Ok(COMPLETE));
+        assert_eq!(write(&state, request(0, &id)), Ok(COMPLETE));
     }
 
     #[test]

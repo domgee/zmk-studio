@@ -202,10 +202,20 @@ fn save_to(path: &Path, content: &str, volumes: &Volumes) -> FileResult<()> {
     Ok(())
 }
 
-fn read_folder_setting(settings_file: &Path) -> Option<PathBuf> {
-    let settings: Settings = serde_json::from_slice(&fs::read(settings_file).ok()?).ok()?;
+/// Get the folder the user chose, or nothing when they never did. A damaged file is an error, so backups do not move without a word
+fn read_folder_setting(settings_file: &Path) -> FileResult<Option<PathBuf>> {
+    let settings: io::Result<Settings> = match fs::read(settings_file) {
+        Ok(content) => serde_json::from_slice(&content).map_err(io::Error::from),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => Err(e),
+    };
 
-    settings.backup_folder
+    settings
+        .map(|settings| settings.backup_folder)
+        .map_err(|e| FileError {
+            code: "settings_unreadable",
+            text: format!("{}: {}", settings_file.display(), e),
+        })
 }
 
 fn store_folder_setting(settings_file: &Path, folder: &Path) -> io::Result<()> {
@@ -226,7 +236,7 @@ fn settings_file(app_handle: &AppHandle) -> FileResult<PathBuf> {
 }
 
 fn backup_folder(app_handle: &AppHandle) -> FileResult<PathBuf> {
-    match read_folder_setting(&settings_file(app_handle)?) {
+    match read_folder_setting(&settings_file(app_handle)?)? {
         Some(folder) => Ok(folder),
         None => Ok(app_handle.path().document_dir()?.join(FOLDER_NAME)),
     }
@@ -550,17 +560,47 @@ mod tests {
     fn folder_setting_round_trip() {
         let root = tempdir().unwrap();
         let settings = root.path().join("config/settings.json");
-        assert_eq!(read_folder_setting(&settings), None);
+        assert_eq!(read_folder_setting(&settings), Ok(None));
 
         for folder in ["/Users/test/Backups", "/Users/test/Other ø"] {
             store_folder_setting(&settings, Path::new(folder)).unwrap();
-            assert_eq!(read_folder_setting(&settings), Some(PathBuf::from(folder)));
+            assert_eq!(
+                read_folder_setting(&settings),
+                Ok(Some(PathBuf::from(folder)))
+            );
         }
 
         assert_eq!(files(settings.parent().unwrap()).len(), 1);
+    }
 
-        fs::write(&settings, "damaged").unwrap();
-        assert_eq!(read_folder_setting(&settings), None);
+    #[test]
+    fn a_missing_folder_setting_gives_the_default() {
+        let root = tempdir().unwrap();
+        let settings = root.path().join(SETTINGS_FILE);
+
+        for content in ["{}", r#"{ "backupFolder": null }"#, r#"{ "other": 1 }"#] {
+            fs::write(&settings, content).unwrap();
+            assert_eq!(read_folder_setting(&settings), Ok(None));
+        }
+    }
+
+    #[test]
+    fn unreadable_settings_are_an_error_until_a_folder_is_chosen() {
+        let root = tempdir().unwrap();
+        let settings = root.path().join(SETTINGS_FILE);
+
+        for content in ["damaged", "", "[]x", r#"{ "backupFolder": 1 }"#] {
+            fs::write(&settings, content).unwrap();
+            let error = read_folder_setting(&settings).unwrap_err();
+            assert_eq!(error.code, "settings_unreadable");
+        }
+
+        store_folder_setting(&settings, Path::new("/Users/test/Backups")).unwrap();
+        assert!(read_folder_setting(&settings).is_ok());
+
+        // A folder cannot be read as a file
+        let error = read_folder_setting(root.path()).unwrap_err();
+        assert_eq!(error.code, "settings_unreadable");
     }
 
     fn sized_file(root: &TempDir, size: usize) -> PathBuf {
