@@ -621,6 +621,22 @@ describe("App", () => {
     const undoButton = () =>
       screen.getByLabelText<HTMLButtonElement>("Undo").closest("button")!;
 
+    // Lose the connection and open it again
+    const reconnect = async () => {
+      await step(() => keyboard.notifications.close());
+      mocks.connect.mockResolvedValue({
+        abortController: new AbortController(),
+      });
+      mocks.create_rpc_connection.mockReturnValue({
+        notification_readable: new ReadableStream({
+          start: (controller) => {
+            keyboard.notifications = controller;
+          },
+        }),
+      });
+      await click("Port");
+    };
+
     // Leave a slot that only the undo history refers to
     const leaveSlotInHistory = async () => {
       await openApp(() => {
@@ -651,27 +667,58 @@ describe("App", () => {
       expect(keyAt(2)).toEqual(slotBinding(0));
     });
 
+    const openWithSlotKey = () =>
+      openApp(() => {
+        keyboard.info = infoWithDualFunction();
+        keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+        keyboard.stored[0].bindings[0] = slotBinding(0);
+        const plain = { behaviorId: PLAIN, param1: 0, param2: 0 };
+        keyboard.keyActions.set(0, { tap: plain, hold: plain });
+      });
+    const shownIds = () =>
+      screen
+        .getAllByRole<HTMLSelectElement>("combobox", { name: "Behavior" })
+        .map(({ value }) => value);
+
+    it("keeps an edit without an answer while another section is open", async () => {
+      await openWithSlotKey();
+      await selectKey(0);
+      const answer = keyboard.delay((r) => !!r.settings?.writeSlot);
+      await choose(1, UNLOCK);
+
+      await click("Combos");
+      await click("Keys");
+      await selectKey(0);
+      expect(shownIds()).toEqual([DUAL, String(UNLOCK), String(PLAIN)]);
+      await choose(2, UNLOCK);
+      await step(answer);
+
+      const { tap, hold } = keyboard.keyActions.get(0)!;
+      expect([tap, hold].map((a) => a!.behaviorId)).toEqual([UNLOCK, UNLOCK]);
+    });
+
+    it("forgets an edit without an answer when the connection is lost", async () => {
+      await openWithSlotKey();
+      mocks.call_rpc.mockImplementation((conn, req) =>
+        req.settings?.writeSlot
+          ? new Promise(() => {})
+          : keyboard.call(conn, req)
+      );
+      await selectKey(0);
+      await choose(1, UNLOCK);
+
+      await reconnect();
+
+      await selectKey(0);
+      expect(shownIds()).toEqual([DUAL, String(PLAIN), String(PLAIN)]);
+    });
+
     it("keeps the keys over a lost connection, and uses free slots again", async () => {
       await leaveSlotInHistory();
-      await step(() => keyboard.notifications.close());
-      mocks.connect.mockResolvedValue({
-        abortController: new AbortController(),
-      });
-      mocks.create_rpc_connection.mockReturnValue({
-        notification_readable: new ReadableStream({
-          start: (controller) => {
-            keyboard.notifications = controller;
-          },
-        }),
-      });
-      await click("Port");
+      await reconnect();
 
       await selectKey(1);
-      expect(
-        screen
-          .getAllByRole<HTMLSelectElement>("combobox", { name: "Behavior" })
-          .map((select) => select.value)
-      ).toEqual([DUAL, String(PLAIN), String(PLAIN)]);
+      expect(shownIds()).toEqual([DUAL, String(PLAIN), String(PLAIN)]);
       expect(undoButton().disabled).toBe(true);
       await makeSlotKey(2);
       expect([keyAt(1), keyAt(2)]).toEqual([slotBinding(1), slotBinding(0)]);

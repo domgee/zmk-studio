@@ -4,7 +4,10 @@ import type {
   RpcConnection,
 } from "@zmkfirmware/zmk-studio-ts-client";
 import { ErrorConditions, MetaError } from "@zmkfirmware/zmk-studio-ts-client";
-import type { GetBehaviorDetailsResponse } from "@zmkfirmware/zmk-studio-ts-client/behaviors";
+import type {
+  BehaviorParameterValueDescription,
+  GetBehaviorDetailsResponse,
+} from "@zmkfirmware/zmk-studio-ts-client/behaviors";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import type {
   BehaviorBinding,
@@ -37,7 +40,6 @@ import {
   MOD_TAP_ID,
   MOMENTARY_LAYER_ID,
 } from "../behaviors/behaviorIds";
-import { validateBinding } from "../behaviors/parameters";
 
 export const PLAIN = 1;
 export const UNLOCK = 2;
@@ -60,6 +62,40 @@ const KEY_PARAMETER = {
   name: "Key",
   hidUsage: { keyboardMax: 255, consumerMax: 4095 },
 };
+const KEYBOARD_PAGE = 0x07;
+const CONSUMER_PAGE = 0x0c;
+
+// Check a parameter like the firmware does, apart from the checks of the app
+function isTakenParameter(
+  values: BehaviorParameterValueDescription[],
+  param: number
+) {
+  if (values.length === 0) {
+    return param === 0;
+  }
+
+  return values.some(({ constant, range, hidUsage, layerId }) => {
+    if (constant !== undefined) {
+      return param === constant;
+    }
+
+    if (range) {
+      return param >= range.min && param <= range.max;
+    }
+
+    if (hidUsage) {
+      // The highest byte holds the modifiers
+      const page = (param >>> 16) & 0xff;
+      const id = param & 0xffff;
+      return page === KEYBOARD_PAGE
+        ? id > 0 && id <= hidUsage.keyboardMax
+        : page === CONSUMER_PAGE && id <= hidUsage.consumerMax;
+    }
+
+    return layerId ? param < LAYER_SLOTS : param === 0;
+  });
+}
+
 const LAYER_PARAMETER = { name: "Layer", layerId: {} };
 
 // Add this to the behaviors of a keyboard to use it
@@ -254,7 +290,8 @@ export class FakeKeyboard {
   info: Info | null = null;
   serial = Uint8Array.of(0xa1, 0xb2, 0xc3, 0xd4);
   locked = false;
-  unsaved = false;
+  // Unsaved changes of anything but taps and holds, whose state follows from what uses them
+  private othersUnsaved = false;
   layoutCount = 1;
   activeLayout = 0;
   // Stock firmware does not see renamed layers when it is asked for unsaved changes
@@ -323,12 +360,24 @@ export class FakeKeyboard {
     this.notifications.enqueue({ core: { lockStateChanged: locked ? 0 : 1 } });
   }
 
+  get unsaved() {
+    return this.othersUnsaved || this.hasUnsavedActions();
+  }
+
+  set unsaved(unsaved: boolean) {
+    this.othersUnsaved = unsaved;
+  }
+
   private setUnsaved(unsaved: boolean, onlyNames = false) {
     this.onlyNamesChanged =
       onlyNames && (!this.unsaved || this.onlyNamesChanged);
     this.unsaved = unsaved;
+    this.notifyUnsaved();
+  }
+
+  private notifyUnsaved() {
     this.notifications.enqueue({
-      keymap: { unsavedChangesStatusChanged: unsaved },
+      keymap: { unsavedChangesStatusChanged: this.unsaved },
     });
   }
 
@@ -359,7 +408,12 @@ export class FakeKeyboard {
   private start() {
     this.saved = this.content();
     this.afterLoad();
-    this.unsaved ||= this.hasUnsavedActions();
+  }
+
+  private markSaved() {
+    this.saved = this.snapshot();
+    this.changedActions.clear();
+    this.setUnsaved(false);
   }
 
   private afterLoad() {
@@ -394,10 +448,14 @@ export class FakeKeyboard {
   }
 
   private hasUnsavedActions() {
+    if (!this.saved) {
+      return false;
+    }
+
     const slots = [
       ...this.changedActions,
       ...this.keyActions.keys(),
-      ...this.saved!.keyActions.keys(),
+      ...this.saved.keyActions.keys(),
     ];
     return slots.some((slot) => {
       const isInUse = this.isInUse(slot);
@@ -438,12 +496,15 @@ export class FakeKeyboard {
         : WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR;
     }
 
-    const layerIds = this.stored.map(({ id }) => id);
-    return validateBinding(
-      behavior.metadata,
-      layerIds,
-      binding.param1,
-      binding.param2
+    const { param1, param2 } = binding;
+    const sets =
+      behavior.metadata.length > 0
+        ? behavior.metadata
+        : [{ param1: [], param2: [] }];
+    return sets.some(
+      (set) =>
+        isTakenParameter(set.param1, param1) &&
+        isTakenParameter(set.param2, param2)
     )
       ? WriteSlotResponse.WRITE_OK
       : WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS;
@@ -614,13 +675,12 @@ export class FakeKeyboard {
     return ClearSlotResponse.CLEAR_OK;
   }
 
-  // A slot that nothing refers to is no unsaved change
   private setChanged(feature: FeatureId) {
-    this.setUnsaved(
-      feature !== FeatureId.FEATURE_KEY_ACTIONS ||
-        this.unsaved ||
-        this.hasUnsavedActions()
-    );
+    if (feature === FeatureId.FEATURE_KEY_ACTIONS) {
+      this.notifyUnsaved();
+    } else {
+      this.setUnsaved(true);
+    }
   }
 
   private encodeSlot(feature: FeatureId, slot: number): Uint8Array {
@@ -749,7 +809,7 @@ export class FakeKeyboard {
     switch (status) {
       case RestoreStatus.RESTORE_OK:
         this.loadStaged(staged, layerOrder);
-        this.setUnsaved(false);
+        this.markSaved();
         break;
       case RestoreStatus.RESTORE_ERR_NOT_SAVED:
         this.loadStaged(staged, layerOrder);
@@ -763,7 +823,7 @@ export class FakeKeyboard {
       case RestoreStatus.RESTORE_ERR_SAVE_FAILED:
       case RestoreStatus.RESTORE_ERR_NO_SPACE:
         this.returnToSaved();
-        this.setUnsaved(this.hasUnsavedActions());
+        this.setUnsaved(false);
         break;
     }
 
@@ -807,6 +867,8 @@ export class FakeKeyboard {
 
     if (core?.resetSettings) {
       if (!this.resetFails) {
+        this.saved = this.snapshot();
+        this.changedActions.clear();
         this.unsaved = false;
       }
 
@@ -965,16 +1027,18 @@ export class FakeKeyboard {
 
     if (keymap?.checkUnsavedChanges) {
       return answer({
-        keymap: { checkUnsavedChanges: this.unsaved && !this.onlyNamesChanged },
+        keymap: {
+          checkUnsavedChanges:
+            this.hasUnsavedActions() ||
+            (this.othersUnsaved && !this.onlyNamesChanged),
+        },
       });
     }
 
     if (keymap?.saveChanges) {
       const { saveError } = this;
       if (saveError === undefined) {
-        this.saved = this.snapshot();
-        this.changedActions.clear();
-        this.setUnsaved(false);
+        this.markSaved();
       }
 
       return answer({
@@ -986,7 +1050,7 @@ export class FakeKeyboard {
 
     if (keymap?.discardChanges) {
       this.returnToSaved();
-      this.setUnsaved(this.hasUnsavedActions());
+      this.setUnsaved(false);
       return answer({ keymap: { discardChanges: true } });
     }
 

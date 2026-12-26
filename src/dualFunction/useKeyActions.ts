@@ -27,6 +27,7 @@ import { ConnectionClosedError, UserError } from "../rpc/errors";
 import { call_rpc } from "../rpc/logging";
 import { UndoRedoContext, type UndoCallback } from "../undoRedo";
 import {
+  COMBOS_UNREAD_TEXT,
   directBinding,
   type DualFunction,
   type DualFunctionKeys,
@@ -81,6 +82,7 @@ export function useKeyActions(
   settingsInfo: Info | null | undefined,
   getKeymap: () => Keymap | undefined,
   confirmedCombos: RefObject<ComboSlots | undefined>,
+  combosFailed: boolean,
   behaviors: BehaviorMap
 ) {
   const connection = useContext(ConnectionContext);
@@ -143,14 +145,22 @@ export function useKeyActions(
       throw new UserError(KEY_ACTIONS_UNREAD_TEXT);
     }
 
-    if (
-      !getKeymap() ||
-      !latestSlots.current ||
-      (hasCombos && !confirmedCombos.current)
-    ) {
+    const needsCombos = hasCombos && !confirmedCombos.current;
+    if (needsCombos && combosFailed) {
+      throw new UserError(COMBOS_UNREAD_TEXT);
+    }
+
+    if (!getKeymap() || !latestSlots.current || needsCombos) {
       throw new UserError(NOT_READ_YET_TEXT);
     }
-  }, [getKeymap, latestSlots, keyActionsFailed, hasCombos, confirmedCombos]);
+  }, [
+    getKeymap,
+    latestSlots,
+    keyActionsFailed,
+    hasCombos,
+    confirmedCombos,
+    combosFailed,
+  ]);
 
   // Pick a slot that nothing refers to. Call it only inside an action of the undo queue
   const pickSlot = useCallback((): number => {

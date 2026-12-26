@@ -48,13 +48,6 @@ function findLayer(keymap: Keymap | undefined, layerId: number): Layer {
   return layer;
 }
 
-// An output that is queued or waits for its answer
-interface PendingOutput {
-  layerId: number;
-  keyPosition: number;
-  output: KeyOutput;
-}
-
 export default function Keyboard() {
   const {
     behaviors,
@@ -70,6 +63,8 @@ export default function Keyboard() {
     refreshCombos,
     dualFunctions,
     placeOutput,
+    pendingOutputs,
+    trackOutput,
   } = useDevice();
 
   const [keymapScale, setKeymapScale] = useLocalStorageState<LayoutZoom>("keymapScale", "auto", {
@@ -80,7 +75,6 @@ export default function Keyboard() {
     number | undefined
   >(undefined);
   const [pickerVersion, setPickerVersion] = useState(0);
-  const [pendingOutputs, setPendingOutputs] = useState<PendingOutput[]>([]);
   const [unlockWarning, setUnlockWarning] = useState<
     { label: string; goOn: () => void } | undefined
   >(undefined);
@@ -188,8 +182,7 @@ export default function Keyboard() {
       }
 
       async function update(confirmed: boolean) {
-        const pending = { layerId, keyPosition, output };
-        setPendingOutputs((outputs) => [...outputs, pending]);
+        const untrack = trackOutput({ layerId, keyPosition, output });
 
         const done = await undoRedo?.doIt(async () => {
           // Read the old value here, since an edit queued before this one may have changed it
@@ -223,7 +216,7 @@ export default function Keyboard() {
           return () => setBinding(oldBinding);
         });
 
-        setPendingOutputs((outputs) => outputs.filter((o) => o !== pending));
+        untrack();
         if (!done) {
           resetPicker();
         }
@@ -239,6 +232,7 @@ export default function Keyboard() {
       losesUnlockKey,
       placeOutput,
       resetPicker,
+      trackOutput,
       undoRedo,
       selectedLayerIndex,
       selectedKeyPosition,

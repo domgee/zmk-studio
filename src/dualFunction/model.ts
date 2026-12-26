@@ -179,6 +179,9 @@ export function isValidAction(
 export const KEY_ACTIONS_UNREAD_TEXT =
   "The dual-function keys could not be read from the keyboard. Select one and choose Read again.";
 
+export const COMBOS_UNREAD_TEXT =
+  "The combos could not be read from the keyboard, so the app cannot tell which keys of this kind they use. Choose Read again under Combos first.";
+
 export const NOT_READ_YET_TEXT =
   "The keyboard's settings are not read yet. Try again in a moment.";
 

@@ -37,6 +37,7 @@ import { ConnectionContext } from "../rpc/ConnectionContext";
 import { LockStateContext } from "../rpc/LockStateContext";
 import { UndoRedo, UndoRedoContext, useUndoRedo } from "../undoRedo";
 import {
+  COMBOS_UNREAD_TEXT,
   HISTORY_CLEARED_TEXT,
   KEY_ACTIONS_UNREAD_TEXT,
   NO_ROOM_TEXT,
@@ -133,10 +134,12 @@ const FAILED_READ = {
   },
 };
 
-const openWithoutCombos = () =>
+const openWithoutCombos = (
+  answer: Promise<object> = Promise.resolve(FAILED_READ)
+) =>
   open((conn, req) =>
     req.settings?.readSlots?.feature === FeatureId.FEATURE_COMBOS
-      ? Promise.resolve(FAILED_READ)
+      ? (answer as ReturnType<FakeKeyboard["call"]>)
       : keyboard.call(conn, req)
   );
 
@@ -739,7 +742,7 @@ describe("the slots of dual-function keys", () => {
     await openWithoutCombos();
     await makeSlotKey(0);
 
-    expect(shown(NOT_READ_YET_TEXT)).toBe(true);
+    expect(shown(COMBOS_UNREAD_TEXT)).toBe(true);
     expect(edits()).toEqual([]);
   });
 
@@ -752,9 +755,17 @@ describe("the slots of dual-function keys", () => {
 
     await choosePart("Hold", UNLOCK);
 
-    expect(shown(NOT_READ_YET_TEXT)).toBe(true);
+    expect(shown(COMBOS_UNREAD_TEXT)).toBe(true);
     expect(edits()).toEqual([]);
     expect(keyboard.keyActions.get(0)).toEqual(inSlot(A));
+  });
+
+  it("are not given out while the combos are still read", async () => {
+    await openWithoutCombos(new Promise(() => {}));
+    await makeSlotKey(0);
+
+    expect(shown(NOT_READ_YET_TEXT)).toBe(true);
+    expect(edits()).toEqual([]);
   });
 
   it("are not given out while records are unreadable, but Mod-Tap still works", async () => {

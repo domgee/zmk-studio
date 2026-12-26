@@ -6,7 +6,11 @@ import {
   ReadSlotsStatus,
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { KEY_ACTIONS_ID, MOMENTARY_LAYER_ID } from "../behaviors/behaviorIds";
+import {
+  KEY_ACTIONS_ID,
+  KEY_PRESS_ID,
+  MOMENTARY_LAYER_ID,
+} from "../behaviors/behaviorIds";
 import { USE_GLOBAL } from "../dualFunction/options";
 import {
   DUAL_FUNCTION_BEHAVIORS,
@@ -76,6 +80,36 @@ describe("the taps and holds of the fake keyboard", () => {
     await write(0, plain);
     expect(await isUnsaved()).toBe(true);
   });
+
+  it("are no unsaved change once they are cleared again", async () => {
+    keyboard.stored[0].bindings[0] = action(KEY_ACTIONS_ID, 0);
+    await write(0, plain);
+    expect(await isUnsaved()).toBe(true);
+
+    await clear(ACTIONS, 0);
+    expect(await isUnsaved()).toBe(false);
+
+    // The change of the key stays
+    await setKey(plain);
+    await write(0, plain);
+    await clear(ACTIONS, 0);
+    expect(await isUnsaved()).toBe(true);
+  });
+
+  it.each([
+    [0x000700ff, WriteSlotResponse.WRITE_OK],
+    [0x02070004, WriteSlotResponse.WRITE_OK],
+    [0x000c0fff, WriteSlotResponse.WRITE_OK],
+    [0x00070100, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+    [0x00070000, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+    [0x000c1000, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+    [0x00010006, WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS],
+  ])(
+    "with the usage %i of a key press get the answer %i",
+    async (usage, answer) => {
+      expect(await write(0, action(KEY_PRESS_ID, usage))).toBe(answer);
+    }
+  );
 
   it("are an unsaved change when storage holds them without a use", async () => {
     keyboard.keyActions.set(0, { tap: plain, hold: plain });

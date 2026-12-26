@@ -87,6 +87,7 @@ export function useCombos(
   settingsInfo: Info | null | undefined,
   // Holds what the keyboard confirmed, so a queued write sees what the one before it left behind
   latestConfirmed: MutableRefObject<ComboSlots | undefined>,
+  setCombosFailed: (failed: boolean) => void,
   placeOutput: PlaceOutput
 ) {
   const connection = useContext(ConnectionContext);
@@ -97,7 +98,6 @@ export function useCombos(
   const [confirmed, setConfirmedState] = useState<ComboSlots | undefined>();
   const [pendingWrites, setPendingWrites] = useState<PendingWrite[]>([]);
   const latestWrites = useRef(pendingWrites);
-  const [combosFailed, setCombosFailed] = useState(false);
   const newestRead = useRef(0);
 
   const latestConnection = useRef(connection);
@@ -140,7 +140,14 @@ export function useCombos(
         report(e);
       }
     }
-  }, [connection, lockState, slotCount, setConfirmed, report]);
+  }, [
+    connection,
+    lockState,
+    slotCount,
+    setConfirmed,
+    setCombosFailed,
+    report,
+  ]);
 
   useEffect(() => {
     refreshCombos();
@@ -350,7 +357,6 @@ export function useCombos(
   return {
     // With the writes that are not answered yet
     combos,
-    combosFailed,
     refreshCombos,
     createCombo,
     changeCombo,

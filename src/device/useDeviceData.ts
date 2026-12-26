@@ -18,6 +18,7 @@ import type { Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
 import type { ComboSlots } from "../combos/model";
 import { useCombos } from "../combos/useCombos";
+import type { KeyOutput } from "../dualFunction/model";
 import { useHoldTapOptions } from "../dualFunction/useHoldTapOptions";
 import { useKeyActions } from "../dualFunction/useKeyActions";
 import { useNotices } from "../misc/Notices";
@@ -162,6 +163,30 @@ function useKeymap() {
   return { keymap, getKeymap, setKeymap };
 }
 
+// An output of a key that is queued or waits for its answer
+interface PendingOutput {
+  layerId: number;
+  keyPosition: number;
+  output: KeyOutput;
+}
+
+// Keep the outputs on their way here, since the keys can be hidden and shown again before the answer
+function usePendingOutputs() {
+  const connection = useContext(ConnectionContext);
+  const [pendingOutputs, setPendingOutputs] = useState<PendingOutput[]>([]);
+
+  useEffect(() => setPendingOutputs([]), [connection]);
+
+  // Keep an output in the list until the returned function is called
+  const trackOutput = useCallback((pending: PendingOutput) => {
+    setPendingOutputs((outputs) => [...outputs, pending]);
+    return () =>
+      setPendingOutputs((outputs) => outputs.filter((o) => o !== pending));
+  }, []);
+
+  return { pendingOutputs, trackOutput };
+}
+
 function useSettingsInfo() {
   const connection = useContext(ConnectionContext);
   const { notify, report } = useNotices();
@@ -285,16 +310,20 @@ export function useDeviceData() {
   const behaviors = useBehaviors();
   const layouts = useLayouts();
   const keymap = useKeymap();
+  const outputs = usePendingOutputs();
   const confirmedCombos = useRef<ComboSlots | undefined>();
+  const [combosFailed, setCombosFailed] = useState(false);
   const keyActions = useKeyActions(
     info.settingsInfo,
     keymap.getKeymap,
     confirmedCombos,
+    combosFailed,
     behaviors
   );
   const combos = useCombos(
     info.settingsInfo,
     confirmedCombos,
+    setCombosFailed,
     keyActions.placeOutput
   );
   const options = useHoldTapOptions(info.settingsInfo);
@@ -317,8 +346,10 @@ export function useDeviceData() {
     behaviors,
     ...layouts,
     ...keymap,
+    ...outputs,
     ...keyActions,
     ...combos,
+    combosFailed,
     ...options,
     ...unsaved,
     selectedLayerIndex,
