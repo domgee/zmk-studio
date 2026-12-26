@@ -176,13 +176,16 @@ impl FirmwareState {
             .blocks(request.half)
             .ok_or("The firmware has no such half")?;
 
-        let found = self
-            .scan()
-            .into_iter()
-            .find(|found| found.board == request.board && found.half == request.half);
-        let drive = match found.map(|found| found.drives) {
-            Some(HalfDrives::One(drive)) if drive.id == request.drive_id => drive,
-            Some(HalfDrives::PermissionDenied) => return Ok(WriteOutcome::PermissionDenied),
+        let half = self
+            .boards
+            .iter()
+            .filter(|facts| facts.board == request.board)
+            .flat_map(|facts| &facts.halves)
+            .find(|half| half.id == request.half)
+            .ok_or("The keyboard has no such half")?;
+        let drive = match self.volumes.scan_half(half) {
+            HalfDrives::One(drive) if drive.id == request.drive_id => drive,
+            HalfDrives::PermissionDenied => return Ok(WriteOutcome::PermissionDenied),
             _ => return Ok(WriteOutcome::DriveChanged),
         };
 
@@ -269,7 +272,7 @@ pub async fn firmware_write(
 
 #[cfg(test)]
 mod tests {
-    use super::super::drive::fake::{add_drive, volumes};
+    use super::super::drive::fake::{add_drive, fake_device, volumes};
     use super::super::testing::{board, image, uf2, uf2_blocks, LEFT, RIGHT, START};
     use super::*;
     use std::path::Path;
@@ -406,6 +409,23 @@ mod tests {
 
         assert_eq!(outcome, Ok(WriteOutcome::DriveChanged));
         assert_eq!(written_file(&drive), None);
+    }
+
+    #[test]
+    fn write_never_touches_the_drive_of_the_other_half() {
+        let root = tempdir().unwrap();
+        add_drive(root.path(), "TESTLHBOOT", LEFT, 1);
+        let right = add_drive(root.path(), "TESTRHBOOT", RIGHT, 2);
+        let mut state = state(&root);
+        let id = drive_id(&state, 1);
+        // Fail where a drive that does not answer would hang
+        state.volumes.device_of = |path| {
+            assert!(!path.ends_with("TESTLHBOOT"));
+            fake_device(path)
+        };
+
+        assert_eq!(write(&state, request(1, &id)), Ok(COMPLETE));
+        assert!(written_file(&right).is_some());
     }
 
     #[test]

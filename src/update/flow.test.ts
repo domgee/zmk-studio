@@ -740,7 +740,7 @@ describe("the copy", () => {
   it("asks to copy again when the drive stays", () => {
     const f = flow().toEnter().toWriting().written(COMPLETE);
     expect(f.last).toContainEqual({ kind: "expire", delayMs: 10_000 });
-    f.scan({ [SIDE]: "unreadable" });
+    f.scan({ [SIDE]: "one" });
     expect(f.state.phase).toBe("wait_gone");
 
     f.later(1000).tell({ type: "expired" });
@@ -770,6 +770,20 @@ describe("the copy", () => {
       "The copy to the side half stopped at the end. The app could not check whether the side half has restarted. The half needs a full copy. If its drive is still there, choose Try again. If not: Hold D and switch the side half on. Then choose Try again."
     );
   });
+
+  it.each(["unreadable", "foreign", "two"] as const)(
+    "says that the end was not checked when the last scan found %s",
+    (status) => {
+      const f = flow().toEnter().toWriting().written(COMPLETE);
+
+      f.scan({ [SIDE]: "one" }).later(1000);
+      f.scan({ [SIDE]: status }).tell({ type: "expired" });
+
+      expect(f.text).toBe(
+        "The app could not check whether the side half has restarted. Choose Try again to copy once more."
+      );
+    }
+  );
 
   it("gives up on the drive earlier when the end failed", () => {
     const f = flow()

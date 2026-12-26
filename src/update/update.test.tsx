@@ -404,6 +404,23 @@ describe("a normal update", () => {
     expect(mocks.destroy).toHaveBeenCalledTimes(1);
   });
 
+  it("says that the end was not checked when the scans fail after the copy", async () => {
+    await startUpdate();
+    const { firmware_write } = commands;
+    commands.firmware_write = (args) => {
+      commands.firmware_scan_drives = () => {
+        throw new Error("No");
+      };
+      return firmware_write(args);
+    };
+
+    await later(13_000);
+
+    expect(
+      isShown(/The app could not check whether the side half has restarted/)
+    ).toBe(true);
+  });
+
   it("keeps a copy that hangs as running until it ends", async () => {
     let end!: (result: unknown) => void;
     commands.firmware_write = () => new Promise((r) => (end = r));

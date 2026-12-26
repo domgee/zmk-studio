@@ -128,17 +128,22 @@ impl Volumes {
         boards
             .iter()
             .flat_map(|board| board.halves.iter().map(move |half| (board, half)))
-            .map(|(board, half)| {
-                let drives = match &names {
-                    Ok(names) => self.drives_of(half, names),
-                    Err(e) if is_blocked(e) => HalfDrives::PermissionDenied,
-                    // Never claim that a drive is gone when nobody could look
-                    Err(_) => HalfDrives::Unreadable,
-                };
-
-                ScannedHalf::new(board, half, drives)
-            })
+            .map(|(board, half)| ScannedHalf::new(board, half, self.drives_in(half, &names)))
             .collect()
+    }
+
+    /// Look once for the drives of one half. Do not touch other drives, since one that hangs would hold this up
+    pub fn scan_half(&self, half: &HalfFacts) -> HalfDrives {
+        self.drives_in(half, &self.folder_names())
+    }
+
+    fn drives_in(&self, half: &HalfFacts, names: &io::Result<Vec<String>>) -> HalfDrives {
+        match names {
+            Ok(names) => self.drives_of(half, names),
+            Err(e) if is_blocked(e) => HalfDrives::PermissionDenied,
+            // Never claim that a drive is gone when nobody could look
+            Err(_) => HalfDrives::Unreadable,
+        }
     }
 
     fn folder_names(&self) -> io::Result<Vec<String>> {
@@ -281,7 +286,7 @@ pub mod fake {
     use super::super::testing::{uf2_blocks, START};
     use super::*;
 
-    fn fake_device(path: &Path) -> io::Result<u64> {
+    pub fn fake_device(path: &Path) -> io::Result<u64> {
         fs::symlink_metadata(path)?;
 
         let drive = path

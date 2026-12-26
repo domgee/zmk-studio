@@ -79,7 +79,7 @@ export type RetryReason =
   | { kind: "create_failed"; text: string }
   | { kind: "rejected"; text: string }
   | { kind: "interrupted"; percent: number; text: string }
-  // Seen tells whether the drive was still there, or no scan answered
+  // Seen tells whether the drive was still there, or the app could not check it
   | { kind: "end_failed"; seen: boolean }
   | { kind: "still_there"; seen: boolean };
 
@@ -126,7 +126,7 @@ type Phase =
       run: Run;
       // Undefined when the last write failed
       copied?: { synced: boolean };
-      // When the last scan that answered saw the drive
+      // When the last scan that answered identified the drive. Undefined when it did not
       seenAt?: number;
     }
   | { phase: "retry"; run: Run; reason: RetryReason }
@@ -715,7 +715,8 @@ function scannedOnWaitGone(
 
   if (status !== "none") {
     return [
-      { ...state, seenAt: context.now },
+      // Do not count a drive that is unclear, since it need not be the one of the half
+      { ...state, seenAt: status === "one" ? context.now : undefined },
       [{ kind: "scan", delayMs: SCAN_INTERVAL_MS }],
     ];
   }
