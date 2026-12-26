@@ -52,6 +52,7 @@ type FakeRequest = Omit<Request, "requestId">;
 const LAYER_SLOTS = 8;
 const KEY_COUNT = 5;
 const COMBO_MAX_KEYS = 3;
+const MAX_BEHAVIOR_ID = 0xffff;
 
 const describeBehavior = (
   id: number,
@@ -133,10 +134,21 @@ export const DUAL_FUNCTION_BEHAVIORS: GetBehaviorDetailsResponse[] = [
   { id: KEYMAP_FILE_HOLD_TAP, displayName: "Magic", metadata: [] },
 ];
 
-const isSameBinding = (a: BehaviorBinding, b: BehaviorBinding | undefined) =>
-  a.behaviorId === b?.behaviorId &&
-  a.param1 === b.param1 &&
-  a.param2 === b.param2;
+// Compare two messages field by field
+function isSame(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") {
+    return a === b;
+  }
+
+  const [left, right] = [a, b] as Record<string, unknown>[];
+  return Object.keys({ ...left, ...right }).every((key) =>
+    isSame(left[key], right[key])
+  );
+}
+
+const slotKey = (feature: FeatureId, slot: number) => `${feature}:${slot}`;
+const readSlotKey = (key: string) =>
+  key.split(":").map(Number) as [FeatureId, number];
 
 const plainKeys = (): BehaviorBinding[] =>
   Array.from({ length: KEY_COUNT }, () => ({
@@ -261,6 +273,16 @@ function encodeRecord(value: unknown): Uint8Array {
 const decodeRecord = (record: number[]) =>
   JSON.parse(new TextDecoder().decode(Uint8Array.from(record.slice(0, -4))));
 
+function hasValidChecksum(record: number[]) {
+  const bytes = Uint8Array.from(record);
+  const end = bytes.length - 4;
+  return (
+    end > 0 &&
+    new DataView(bytes.buffer).getUint32(end, true) ===
+      crc32(bytes.slice(0, end))
+  );
+}
+
 // Answer requests one at a time like the firmware does. Layers keep their content while they are removed
 export class FakeKeyboard {
   // Close this controller to lose the connection
@@ -290,8 +312,10 @@ export class FakeKeyboard {
   info: Info | null = null;
   serial = Uint8Array.of(0xa1, 0xb2, 0xc3, 0xd4);
   locked = false;
-  // Unsaved changes of anything but taps and holds, whose state follows from what uses them
+  // Unsaved changes outside the slots, whose state follows from what they hold and what is stored
   private othersUnsaved = false;
+  // The state in the last notification. A boot does not tell its state
+  private notifiedUnsaved = false;
   layoutCount = 1;
   activeLayout = 0;
   // Stock firmware does not see renamed layers when it is asked for unsaved changes
@@ -308,8 +332,8 @@ export class FakeKeyboard {
   holdTapPositions = new Map<number, HoldTapOptions>();
   // Outputs, taps and holds this firmware lacks, remembered per place since they were loaded
   private missingBindings = new Map<string, BehaviorBinding>();
-  // The taps and holds written or cleared since the last load or save
-  private changedActions = new Set<number>();
+  // The slots changed since the last load or save
+  private changedSlots = new Set<string>();
   // Set to refuse the next write, clear or read of slots
   writeStatus: WriteSlotResponse | undefined;
   clearStatus: ClearSlotResponse | undefined;
@@ -361,7 +385,7 @@ export class FakeKeyboard {
   }
 
   get unsaved() {
-    return this.othersUnsaved || this.hasUnsavedActions();
+    return this.othersUnsaved || this.hasUnsavedSlots();
   }
 
   set unsaved(unsaved: boolean) {
@@ -376,6 +400,12 @@ export class FakeKeyboard {
   }
 
   private notifyUnsaved() {
+    // With the settings service the firmware tells only a new state
+    if (this.info && this.unsaved === this.notifiedUnsaved) {
+      return;
+    }
+
+    this.notifiedUnsaved = this.unsaved;
     this.notifications.enqueue({
       keymap: { unsavedChangesStatusChanged: this.unsaved },
     });
@@ -399,7 +429,9 @@ export class FakeKeyboard {
     return {
       ...content,
       keyActions: new Map(
-        [...content.keyActions].filter(([slot]) => this.isInUse(slot))
+        [...content.keyActions].filter(([slot]) =>
+          this.isInUse(FeatureId.FEATURE_KEY_ACTIONS, slot)
+        )
       ),
     };
   }
@@ -412,12 +444,12 @@ export class FakeKeyboard {
 
   private markSaved() {
     this.saved = this.snapshot();
-    this.changedActions.clear();
+    this.changedSlots.clear();
     this.setUnsaved(false);
   }
 
   private afterLoad() {
-    this.changedActions.clear();
+    this.changedSlots.clear();
     this.missingBindings.clear();
 
     const remember = (place: string, binding: BehaviorBinding | undefined) => {
@@ -434,36 +466,67 @@ export class FakeKeyboard {
     });
   }
 
-  private hasRecord(slot: number) {
-    return this.saved!.keyActions.has(slot);
+  private hasRecord(feature: FeatureId, slot: number) {
+    const saved = this.saved!;
+    switch (feature) {
+      case FeatureId.FEATURE_KEY_ACTIONS:
+        return saved.keyActions.has(slot);
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+        return !isSame(saved.holdTapGlobal, defaultOptions());
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+        return saved.holdTapPositions.has(slot);
+      default:
+        return saved.combos.has(slot);
+    }
   }
 
-  // An unreadable record can be the one that refers to a stored slot, so the keyboard keeps such slots
-  private isInUse(slot: number) {
+  // Tell whether a save stores the slot
+  private isInUse(feature: FeatureId, slot: number) {
+    switch (feature) {
+      case FeatureId.FEATURE_KEY_ACTIONS:
+        // An unreadable record can be the one that refers to a stored slot, so the keyboard keeps such slots
+        return (
+          this.keyActions.has(slot) &&
+          (this.isReferenced(slot) ||
+            (this.info!.unreadableRecords > 0 && this.hasRecord(feature, slot)))
+        );
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+        return !isSame(this.holdTapGlobal, defaultOptions());
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+        return this.holdTapPositions.has(slot);
+      default:
+        return this.combos.has(slot);
+    }
+  }
+
+  private isDirty(feature: FeatureId, slot: number) {
     return (
-      this.keyActions.has(slot) &&
-      (this.isReferenced(slot) ||
-        (this.info!.unreadableRecords > 0 && this.hasRecord(slot)))
+      this.changedSlots.has(slotKey(feature, slot)) ||
+      (feature === FeatureId.FEATURE_KEY_ACTIONS &&
+        this.keyActions.has(slot) &&
+        this.isInUse(feature, slot) !== this.hasRecord(feature, slot))
     );
   }
 
-  private hasUnsavedActions() {
+  // A slot that was filled and emptied again has nothing to save or delete
+  private hasUnsavedSlots() {
     if (!this.saved) {
       return false;
     }
 
-    const slots = [
-      ...this.changedActions,
+    const actions = [
       ...this.keyActions.keys(),
       ...this.saved.keyActions.keys(),
     ];
-    return slots.some((slot) => {
-      const isInUse = this.isInUse(slot);
-      const isDirty =
-        this.changedActions.has(slot) ||
-        (this.keyActions.has(slot) && isInUse !== this.hasRecord(slot));
-      return isDirty && (isInUse || this.hasRecord(slot));
-    });
+    const slots = [
+      ...[...this.changedSlots].map(readSlotKey),
+      ...actions.map((slot) => [FeatureId.FEATURE_KEY_ACTIONS, slot] as const),
+    ];
+    return slots.some(
+      ([feature, slot]) =>
+        this.isDirty(feature, slot) &&
+        (this.isInUse(feature, slot) || this.hasRecord(feature, slot))
+    );
   }
 
   private isReferenced(slot: number) {
@@ -485,15 +548,20 @@ export class FakeKeyboard {
     binding: BehaviorBinding,
     refused: number[] = []
   ): WriteSlotResponse {
-    const behavior = this.behaviors.find((b) => b.id === binding.behaviorId);
-    if (refused.includes(binding.behaviorId)) {
+    const { behaviorId } = binding;
+    if (behaviorId < 0 || behaviorId > MAX_BEHAVIOR_ID) {
       return WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR;
     }
 
+    const behavior = this.behaviors.find((b) => b.id === behaviorId);
     if (!behavior) {
-      return isSameBinding(binding, this.missingBindings.get(place))
+      return isSame(binding, this.missingBindings.get(place))
         ? WriteSlotResponse.WRITE_OK
         : WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR;
+    }
+
+    if (refused.includes(behaviorId)) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_BEHAVIOR;
     }
 
     const { param1, param2 } = binding;
@@ -584,6 +652,62 @@ export class FakeKeyboard {
       : WriteSlotResponse.WRITE_ERR_INVALID_TIMING;
   }
 
+  private checkCombo(
+    { keyPositions, binding, layerMask, windowMs, idleMs }: Combo,
+    checkOutput: (output: BehaviorBinding) => WriteSlotResponse
+  ): WriteSlotResponse {
+    const { comboMaxKeys, comboWindowMinMs, comboWindowMaxMs, comboIdleMaxMs } =
+      this.info!.limits!;
+    if (
+      keyPositions.length < 2 ||
+      keyPositions.length > comboMaxKeys ||
+      keyPositions.some((position) => position >= KEY_COUNT) ||
+      new Set(keyPositions).size < keyPositions.length
+    ) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_KEYS;
+    }
+
+    const status = checkOutput(
+      binding ?? { behaviorId: 0, param1: 0, param2: 0 }
+    );
+    if (status !== WriteSlotResponse.WRITE_OK) {
+      return status;
+    }
+
+    if (layerMask >>> LAYER_SLOTS !== 0) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_LAYERS;
+    }
+
+    return windowMs >= comboWindowMinMs &&
+      windowMs <= comboWindowMaxMs &&
+      idleMs <= comboIdleMaxMs
+      ? WriteSlotResponse.WRITE_OK
+      : WriteSlotResponse.WRITE_ERR_INVALID_TIMING;
+  }
+
+  // Get what a slot holds
+  private slotContent(feature: FeatureId, slot: number) {
+    switch (feature) {
+      case FeatureId.FEATURE_KEY_ACTIONS:
+        return this.keyActions.get(slot);
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+        return this.holdTapGlobal;
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+        return this.holdTapPositions.get(slot);
+      default:
+        return this.combos.get(slot);
+    }
+  }
+
+  // Change a slot. An equal content is no change
+  private changeSlot(feature: FeatureId, slot: number, change: () => void) {
+    const old = structuredClone(this.slotContent(feature, slot));
+    change();
+    if (!isSame(old, this.slotContent(feature, slot))) {
+      this.changedSlots.add(slotKey(feature, slot));
+    }
+  }
+
   // Check a write like the firmware does, and carry it out when it is fine
   private writeSlot(request: WriteSlotRequest): WriteSlotResponse {
     const { feature, slot, combo, keyActions, holdTapOptions } =
@@ -591,6 +715,12 @@ export class FakeKeyboard {
     const slotCount = this.slotCountOf(feature);
     if (slotCount === undefined) {
       return WriteSlotResponse.WRITE_ERR_INVALID_FEATURE;
+    }
+
+    const isActions = feature === FeatureId.FEATURE_KEY_ACTIONS;
+    const isCombo = feature === FeatureId.FEATURE_COMBOS;
+    if (!(isActions ? keyActions : isCombo ? combo : holdTapOptions)) {
+      return WriteSlotResponse.WRITE_ERR_GENERIC;
     }
 
     if (slot >= slotCount) {
@@ -609,8 +739,9 @@ export class FakeKeyboard {
           this.checkBinding(`tap ${slot}`, tap, refused) ||
           this.checkBinding(`hold ${slot}`, hold, refused);
         if (status === WriteSlotResponse.WRITE_OK) {
-          this.keyActions.set(slot, keyActions);
-          this.changedActions.add(slot);
+          this.changeSlot(feature, slot, () =>
+            this.keyActions.set(slot, keyActions)
+          );
         }
 
         return status;
@@ -621,22 +752,30 @@ export class FakeKeyboard {
         const isPosition = feature === FeatureId.FEATURE_HOLD_TAP_POSITIONS;
         const status = this.checkOptions(holdTapOptions!, isPosition);
         if (status === WriteSlotResponse.WRITE_OK) {
-          if (isPosition && isAllGlobal(holdTapOptions!)) {
-            this.holdTapPositions.delete(slot);
-          } else if (isPosition) {
-            this.holdTapPositions.set(slot, holdTapOptions!);
-          } else {
-            this.holdTapGlobal = holdTapOptions!;
-          }
+          this.changeSlot(feature, slot, () => {
+            if (!isPosition) {
+              this.holdTapGlobal = holdTapOptions!;
+            } else if (isAllGlobal(holdTapOptions!)) {
+              this.holdTapPositions.delete(slot);
+            } else {
+              // A key position has no flow term
+              this.holdTapPositions.set(slot, {
+                ...holdTapOptions!,
+                flowMs: 0,
+              });
+            }
+          });
         }
 
         return status;
       }
 
       default: {
-        const status = this.checkBinding(`combo ${slot}`, combo!.binding!);
+        const status = this.checkCombo(combo!, (output) =>
+          this.checkBinding(`combo ${slot}`, output)
+        );
         if (status === WriteSlotResponse.WRITE_OK) {
-          this.combos.set(slot, combo!);
+          this.changeSlot(feature, slot, () => this.combos.set(slot, combo!));
         }
 
         return status;
@@ -654,33 +793,23 @@ export class FakeKeyboard {
       return ClearSlotResponse.CLEAR_ERR_INVALID_SLOT;
     }
 
-    switch (feature) {
-      case FeatureId.FEATURE_KEY_ACTIONS:
-        // A clear of an empty slot changes nothing
-        if (this.keyActions.delete(slot)) {
-          this.changedActions.add(slot);
-        }
-
-        break;
-      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
-        this.holdTapGlobal = defaultOptions();
-        break;
-      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
-        this.holdTapPositions.delete(slot);
-        break;
-      default:
-        this.combos.delete(slot);
-    }
+    this.changeSlot(feature, slot, () => {
+      switch (feature) {
+        case FeatureId.FEATURE_KEY_ACTIONS:
+          this.keyActions.delete(slot);
+          break;
+        case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+          this.holdTapGlobal = defaultOptions();
+          break;
+        case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+          this.holdTapPositions.delete(slot);
+          break;
+        default:
+          this.combos.delete(slot);
+      }
+    });
 
     return ClearSlotResponse.CLEAR_OK;
-  }
-
-  private setChanged(feature: FeatureId) {
-    if (feature === FeatureId.FEATURE_KEY_ACTIONS) {
-      this.notifyUnsaved();
-    } else {
-      this.setUnsaved(true);
-    }
   }
 
   private encodeSlot(feature: FeatureId, slot: number): Uint8Array {
@@ -695,7 +824,9 @@ export class FakeKeyboard {
     const record = {
       [FeatureId.FEATURE_COMBOS]: combos.get(slot),
       [FeatureId.FEATURE_KEY_ACTIONS]: keyActions.get(slot),
-      [FeatureId.FEATURE_HOLD_TAP_GLOBAL]: holdTapGlobal,
+      [FeatureId.FEATURE_HOLD_TAP_GLOBAL]: this.isInUse(feature, slot)
+        ? holdTapGlobal
+        : undefined,
       [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: holdTapPositions.get(slot),
     }[feature as number];
 
@@ -719,6 +850,14 @@ export class FakeKeyboard {
     }
 
     const record = this.encodeSlot(feature, slot);
+    if (offset > record.length) {
+      return {
+        status: BackupReadStatus.BACKUP_READ_ERR_INVALID_OFFSET,
+        totalSize: 0,
+        data: new Uint8Array(),
+      };
+    }
+
     const data = record.slice(offset, offset + limits!.recordChunkBytes);
     if (this.damagedReads > 0 && data.length > 0) {
       this.damagedReads--;
@@ -742,9 +881,20 @@ export class FakeKeyboard {
       return RestoreStatus.RESTORE_ERR_NO_SESSION;
     }
 
-    const key = `${feature}:${slot}`;
+    const slotCount = this.info!.features.find(
+      (f) => f.id === feature
+    )?.slotCount;
+    if (slotCount === undefined || slot >= slotCount) {
+      this.staged = undefined;
+      return slotCount === undefined
+        ? RestoreStatus.RESTORE_ERR_INVALID_FEATURE
+        : RestoreStatus.RESTORE_ERR_INVALID_SLOT;
+    }
+
+    const key = slotKey(feature, slot);
     const record = this.staged.get(key) ?? [];
     const isMisfit =
+      data.length === 0 ||
       offset !== record.length ||
       data.length > this.info!.limits!.recordChunkBytes;
     const status =
@@ -773,7 +923,7 @@ export class FakeKeyboard {
     this.holdTapGlobal = defaultOptions();
 
     for (const [key, record] of staged) {
-      const [feature, slot] = key.split(":").map(Number);
+      const [feature, slot] = readSlotKey(key);
       const value = decodeRecord(record);
 
       switch (feature) {
@@ -797,7 +947,68 @@ export class FakeKeyboard {
     this.afterLoad();
   }
 
-  private restoreCommit(layerOrder: Uint8Array): RestoreStatus {
+  // Hold a received record to the ranges of a write, except for a behavior this firmware lacks
+  private isRecordValid(key: string, record: number[]) {
+    if (!hasValidChecksum(record)) {
+      return false;
+    }
+
+    const [feature] = readSlotKey(key);
+    const value = decodeRecord(record);
+    switch (feature) {
+      case FeatureId.FEATURE_KEYMAP:
+        return true;
+      case FeatureId.FEATURE_KEY_ACTIONS: {
+        const refused = this.info!.keyActionRefusedBehaviors;
+        return [value.tap, value.hold].every(
+          (a) => this.isMissing(a) || !refused.includes(a.behaviorId)
+        );
+      }
+
+      case FeatureId.FEATURE_HOLD_TAP_GLOBAL:
+      case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
+        return (
+          this.checkOptions(
+            value,
+            feature === FeatureId.FEATURE_HOLD_TAP_POSITIONS
+          ) === WriteSlotResponse.WRITE_OK
+        );
+      default:
+        return (
+          this.checkCombo(value, () => WriteSlotResponse.WRITE_OK) ===
+          WriteSlotResponse.WRITE_OK
+        );
+    }
+  }
+
+  // Get the first received record that is not valid, by feature and slot
+  private findInvalidRecord(staged: Map<string, number[]>) {
+    return [...staged]
+      .filter(([key, record]) => !this.isRecordValid(key, record))
+      .map(([key]) => readSlotKey(key))
+      .sort(([f1, s1], [f2, s2]) => f1 - f2 || s1 - s2)[0];
+  }
+
+  private restoreCommit(layerOrder: Uint8Array) {
+    const forced = this.restoreStatus.commit;
+    const invalid =
+      this.staged && forced === undefined
+        ? this.findInvalidRecord(this.staged)
+        : undefined;
+    if (invalid) {
+      this.staged = undefined;
+      const [feature, slot] = invalid;
+      return {
+        status: RestoreStatus.RESTORE_ERR_INVALID_RECORD,
+        feature,
+        slot,
+      };
+    }
+
+    return { status: this.finishRestore(layerOrder), feature: 1, slot: 3 };
+  }
+
+  private finishRestore(layerOrder: Uint8Array): RestoreStatus {
     const { staged } = this;
     this.staged = undefined;
     if (!staged) {
@@ -868,8 +1079,13 @@ export class FakeKeyboard {
     if (core?.resetSettings) {
       if (!this.resetFails) {
         this.saved = this.snapshot();
-        this.changedActions.clear();
+        this.changedSlots.clear();
         this.unsaved = false;
+
+        // Stock firmware does not tell that a reset cleared the changes
+        if (this.info) {
+          this.notifyUnsaved();
+        }
       }
 
       return answer({ core: { resetSettings: !this.resetFails } });
@@ -933,9 +1149,9 @@ export class FakeKeyboard {
       }
 
       if (settings.restoreCommit) {
-        const status = this.restoreCommit(settings.restoreCommit.layerOrder);
+        const { layerOrder } = settings.restoreCommit;
         return answer({
-          settings: { restoreCommit: { status, feature: 1, slot: 3 } },
+          settings: { restoreCommit: this.restoreCommit(layerOrder) },
         });
       }
 
@@ -956,8 +1172,8 @@ export class FakeKeyboard {
         const status = this.writeStatus ?? this.writeSlot(settings.writeSlot);
         this.writeStatus = undefined;
 
-        if (status === 0) {
-          this.setChanged(settings.writeSlot.feature);
+        if (status === WriteSlotResponse.WRITE_OK) {
+          this.notifyUnsaved();
         }
 
         return answer({ settings: { writeSlot: status } });
@@ -968,8 +1184,8 @@ export class FakeKeyboard {
         const status = this.clearStatus ?? this.clearSlot(feature, slot);
         this.clearStatus = undefined;
 
-        if (status === 0) {
-          this.setChanged(feature);
+        if (status === ClearSlotResponse.CLEAR_OK) {
+          this.notifyUnsaved();
         }
 
         return answer({ settings: { clearSlot: status } });
@@ -1029,7 +1245,7 @@ export class FakeKeyboard {
       return answer({
         keymap: {
           checkUnsavedChanges:
-            this.hasUnsavedActions() ||
+            this.hasUnsavedSlots() ||
             (this.othersUnsaved && !this.onlyNamesChanged),
         },
       });
