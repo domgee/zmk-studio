@@ -134,7 +134,7 @@ const Combos = ({
       const name = `Key ${index + 1}`;
       return {
         label: binding
-          ? `${name}, ${bindingLabel(binding, behaviors, layers)}`
+          ? `${name}, ${bindingLabel(binding, behaviors, layers, dualFunctions)}`
           : name,
         // A dual-function key has a label of its own
         ...render(index),

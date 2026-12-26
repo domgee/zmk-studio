@@ -17,7 +17,6 @@ import {
   slotCountOf,
   supportsDualFunction,
 } from "../device/featureDetect";
-import { referencedSlots } from "../dualFunction/model";
 import { readKeyActions } from "../dualFunction/useKeyActions";
 import { isConnectionGone, UserError } from "../rpc/errors";
 import { call_rpc } from "../rpc/logging";
@@ -140,7 +139,8 @@ async function readBehaviorName(
 // Read what tells the user, and a later firmware, what the records hold
 async function readDescription(
   source: Source,
-  info: Info
+  info: Info,
+  features: BackupFeature[]
 ): Promise<Pick<Backup, "behaviors" | "summary">> {
   const resp = await call_rpc(source(), { keymap: { getKeymap: true } });
   const keymap = resp.keymap?.getKeymap;
@@ -160,13 +160,16 @@ async function readDescription(
         slotCountOf(info, FeatureId.FEATURE_KEY_ACTIONS)
       )
     : [];
-  // The records hold no slot that nothing refers to
-  const usedSlots = new Set(referencedSlots(keymap, combos));
+  // Take the slots in the backup, which can hold one that only an unreadable layer uses
+  const slotsInBackup =
+    features
+      .find(({ id }) => id === FeatureId.FEATURE_KEY_ACTIONS)
+      ?.records.keys() ?? [];
 
   const bindings = [
     ...keymap.layers.flatMap((l) => l.bindings),
     ...combos.map((c) => c.binding),
-    ...[...usedSlots].flatMap((slot) => {
+    ...[...slotsInBackup].flatMap((slot) => {
       const actions = keyActions[slot];
       return actions ? [actions.tap, actions.hold] : [];
     }),
@@ -208,7 +211,7 @@ async function readAll(
   }
 
   const layerOrder = await readLayerOrder(source);
-  const description = await readDescription(source, info);
+  const description = await readDescription(source, info, features);
 
   // Ask again, since the storage can fail and another app can change settings meanwhile
   const infoAfter = await readSettingsInfo(source());

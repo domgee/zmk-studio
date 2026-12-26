@@ -37,6 +37,8 @@ export interface DualFunctionKeys {
   slots: KeyActionSlots | undefined;
   // Behaviors that can be neither a tap nor a hold
   refusedIds: number[];
+  // Set when they could not be read
+  readAgain?: () => void;
 }
 
 export function toKeyActionSlots(
@@ -54,25 +56,25 @@ export function toKeyActionSlots(
   return result;
 }
 
-// Get the binding that holds the tap and the hold itself, or undefined when they need a slot
-export function directBinding({
-  tap,
-  hold,
-}: DualFunction): BehaviorBinding | undefined {
-  if (tap.behaviorId !== KEY_PRESS_ID) {
-    return undefined;
-  }
+// The behavior that holds a key press as the tap together with a hold of this behavior
+const DIRECT_IDS: Partial<Record<number, number>> = {
+  [KEY_PRESS_ID]: MOD_TAP_ID,
+  [MOMENTARY_LAYER_ID]: LAYER_TAP_ID,
+};
 
-  const params = { param1: hold.param1, param2: tap.param1 };
+// Get the binding that holds the tap and the hold itself, or undefined when they need a slot.
+// A firmware leaves out Mod-Tap or Layer-Tap when its keymap file does not use it
+export function directBinding(
+  { tap, hold }: DualFunction,
+  behaviors: BehaviorMap
+): BehaviorBinding | undefined {
+  const behaviorId = DIRECT_IDS[hold.behaviorId];
 
-  switch (hold.behaviorId) {
-    case KEY_PRESS_ID:
-      return { behaviorId: MOD_TAP_ID, ...params };
-    case MOMENTARY_LAYER_ID:
-      return { behaviorId: LAYER_TAP_ID, ...params };
-    default:
-      return undefined;
-  }
+  return tap.behaviorId === KEY_PRESS_ID &&
+    behaviorId !== undefined &&
+    behaviors[behaviorId]
+    ? { behaviorId, param1: hold.param1, param2: tap.param1 }
+    : undefined;
 }
 
 export const slotBinding = (slot: number): BehaviorBinding => ({
@@ -175,7 +177,7 @@ export function isValidAction(
 }
 
 export const KEY_ACTIONS_UNREAD_TEXT =
-  "The dual-function keys could not be read from the keyboard.";
+  "The dual-function keys could not be read from the keyboard. Select one and choose Read again.";
 
 export const NOT_READ_YET_TEXT =
   "The keyboard's settings are not read yet. Try again in a moment.";

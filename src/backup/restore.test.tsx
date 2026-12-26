@@ -699,7 +699,7 @@ describe("a restore", () => {
         () =>
           (keyboard.restoreStatus.commit =
             RestoreStatus.RESTORE_ERR_INVALID_RECORD),
-        "The keyboard refused the backup (feature 1, slot 3). Nothing was changed.",
+        "The keyboard refused the backup (the keymap, slot 3). Nothing was changed.",
       ],
       [
         "for a wrong order",

@@ -151,6 +151,22 @@ describe("readBackup", () => {
     expect([...features[2].records.keys()]).toEqual([1]);
   });
 
+  it("names the taps and holds that the keyboard keeps for an unreadable layer", async () => {
+    keyboard.info = infoWithDualFunction();
+    keyboard.info.unreadableRecords = 1;
+    keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+    const tap = { behaviorId: KEY_PRESS_ID, param1: 0x70004, param2: 0 };
+    const hold = { behaviorId: 0x1234, param1: 0, param2: 0 };
+    // No layer or combo that can be read refers to this one
+    keyboard.keyActions.set(1, { tap, hold });
+
+    const { behaviors, features } = await read();
+
+    expect([...features[2].records.keys()]).toEqual([1]);
+    expect(behaviors.get(KEY_PRESS_ID)).toBe("Key Press");
+    expect(behaviors.get(0x1234)).toBe("unknown behaviour 4660");
+  });
+
   it("reads every slot, and a long record in parts", async () => {
     const { features } = await read();
 

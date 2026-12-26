@@ -116,7 +116,7 @@ export const maxMsOf = (
     : limits.holdTapPriorIdleMaxMs;
 
 export const OPTIONS_UNREAD_TEXT =
-  "The options of the dual-function keys could not be read from the keyboard.";
+  "The options of the dual-function keys could not be read from the keyboard. Choose Read again under Dual-function keys.";
 
 export function writeOptionsErrorText(
   status: WriteSlotResponse | undefined

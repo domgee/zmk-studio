@@ -4,9 +4,14 @@ import type {
   Layer,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import { KEY_PRESS_ID } from "../behaviors/behaviorIds";
-import { actionLabel } from "../behaviors/bindingLabel";
+import { actionLabel, DUAL_FUNCTION_NAME } from "../behaviors/bindingLabel";
 import type { BehaviorMap } from "../device/useDeviceData";
-import { type DualFunctionKeys, readDualFunction } from "../dualFunction/model";
+import {
+  type DualFunctionKeys,
+  readDualFunction,
+  slotOf,
+} from "../dualFunction/model";
+import { hasModifiers } from "../hid-usages";
 import { HidUsageLabel } from "./HidUsageLabel";
 import type { NamedLayer } from "./namedLayers";
 import type { KeyPosition } from "./PhysicalLayout";
@@ -63,13 +68,22 @@ export const renderLayerKey =
         corner: holdLabel,
         label: `Key ${index + 1}, tap ${tapLabel}, hold ${holdLabel}`,
         children:
-          tap.behaviorId === KEY_PRESS_ID ? (
+          tap.behaviorId === KEY_PRESS_ID && !hasModifiers(tap.param1) ? (
             <HidUsageLabel hid_usage={tap.param1} />
           ) : (
-            <span className="text-xs text-center line-clamp-2 px-1">
+            <span className="text-xs text-center line-clamp-3 px-1">
               {tapLabel}
             </span>
           ),
+      };
+    }
+
+    // The parameter is a slot number, which says nothing to the user
+    if (slotOf(binding) !== undefined) {
+      return {
+        id,
+        header: DUAL_FUNCTION_NAME,
+        label: `Key ${index + 1}, ${DUAL_FUNCTION_NAME}`,
       };
     }
 

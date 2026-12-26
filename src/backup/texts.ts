@@ -47,6 +47,13 @@ const FEATURE_NAMES: Partial<Record<number, string>> = {
   [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: "the timing of key positions",
 };
 
+// The user never sees the slot numbers of these
+const SLOTLESS_FEATURES: number[] = [
+  FeatureId.FEATURE_KEY_ACTIONS,
+  FeatureId.FEATURE_HOLD_TAP_GLOBAL,
+  FeatureId.FEATURE_HOLD_TAP_POSITIONS,
+];
+
 // A backup of a newer app can hold features that this app does not know
 export const featureName = (id: number) => FEATURE_NAMES[id] ?? `feature ${id}`;
 
@@ -141,7 +148,10 @@ export function restoreResultText(
   const { status, feature, slot } = result;
 
   if (status === RestoreStatus.RESTORE_ERR_INVALID_RECORD) {
-    return `The keyboard refused the backup (feature ${feature}, slot ${slot}). Nothing was changed.`;
+    const place = SLOTLESS_FEATURES.includes(feature)
+      ? featureName(feature)
+      : `${featureName(feature)}, slot ${slot}`;
+    return `The keyboard refused the backup (${place}). Nothing was changed.`;
   }
 
   if (status === RestoreStatus.RESTORE_ERR_STORAGE && info) {

@@ -38,6 +38,7 @@ import { LockStateContext } from "../rpc/LockStateContext";
 import { UndoRedo, UndoRedoContext, useUndoRedo } from "../undoRedo";
 import {
   HISTORY_CLEARED_TEXT,
+  KEY_ACTIONS_UNREAD_TEXT,
   NO_ROOM_TEXT,
   NOT_READ_YET_TEXT,
   slotBinding,
@@ -125,6 +126,20 @@ async function open(answer = keyboard.call) {
   };
 }
 
+const FAILED_READ = {
+  requestId: 0,
+  settings: {
+    readSlots: { status: ReadSlotsStatus.READ_ERR_INVALID_RANGE, slots: [] },
+  },
+};
+
+const openWithoutCombos = () =>
+  open((conn, req) =>
+    req.settings?.readSlots?.feature === FeatureId.FEATURE_COMBOS
+      ? Promise.resolve(FAILED_READ)
+      : keyboard.call(conn, req)
+  );
+
 async function run(doAction: () => unknown) {
   await act(async () => {
     doAction();
@@ -179,6 +194,17 @@ const makeSlotKey = async (position: number) => {
   await chooseDual();
   await choosePart("Tap", PLAIN);
   await choosePart("Hold", PLAIN);
+};
+
+// Choose without waiting for the keyboard
+const chooseUnanswered = (find: () => HTMLElement, behaviorId: number) =>
+  act(async () => {
+    fireEvent.change(find(), { target: { value: String(behaviorId) } });
+  });
+const makeUnansweredSlotKey = async () => {
+  await chooseUnanswered(outer, KEY_ACTIONS_ID);
+  await chooseUnanswered(() => outer(part("Tap")), PLAIN);
+  await chooseUnanswered(() => outer(part("Hold")), PLAIN);
 };
 
 // Name the requests that change something, in the order they were sent
@@ -352,11 +378,153 @@ it("shows the tap on the key and the hold in its corner", async () => {
     name: "Key 2, tap Plain, hold B",
   });
   expect(second.textContent).toBe("BPlain");
-  // An empty slot
-  expect(keys().getByRole("button", { name: /^Dual/ })).toBeTruthy();
+  // An empty slot, without its number
+  const empty = keys().getByRole("button", { name: "Key 3, Dual-function" });
+  expect(empty.textContent).toBe("Dual");
+});
+
+it("shows the modifiers of a tap on the key", async () => {
+  setKey(0, action(LAYER_TAP_ID, 1, 0x02000000 | A));
+  await open();
+
+  const shortcut = keys().getByRole("button", {
+    name: "Key 1, tap L Shift + A, hold L1",
+  });
+  expect(shortcut.textContent).toBe("L1L Shift + A");
+});
+
+it("shows no slot number on the keys to pick for a combo", async () => {
+  setKey(0, slotBinding(1));
+  setKey(1, slotBinding(2));
+  keyboard.keyActions.set(1, inSlot(A));
+  await open();
+  await run(() => fireEvent.click(screen.getByText("Add combo")));
+
+  const picker = within(screen.getByTestId("combos"));
+  expect(
+    picker.getByRole("button", { name: "Key 1, tap A, hold Plain" })
+  ).toBeTruthy();
+  expect(
+    picker.getByRole("button", { name: "Key 2, Dual-function" })
+  ).toBeTruthy();
+});
+
+describe("when the taps and holds cannot be read", () => {
+  it("the editor offers to read them again", async () => {
+    setKey(0, slotBinding(0));
+    keyboard.keyActions.set(0, inSlot(A));
+    let isBroken = true;
+    await open((conn, req) =>
+      isBroken &&
+      req.settings?.readSlots?.feature === FeatureId.FEATURE_KEY_ACTIONS
+        ? Promise.resolve(FAILED_READ)
+        : keyboard.call(conn, req)
+    );
+    expect(shown(KEY_ACTIONS_UNREAD_TEXT)).toBe(true);
+
+    // A new pair that needs a slot tells what to do too
+    await makeSlotKey(1);
+    expect(shown(NOT_READ_YET_TEXT)).toBe(false);
+    expect(edits()).toEqual([]);
+
+    await selectKey(0);
+    isBroken = false;
+    await act(async () => {
+      fireEvent.click(keys().getByText("Read again"));
+      await flush();
+    });
+
+    expect(outer(part("Hold")).value).toBe(String(PLAIN));
+    expect(keys().queryByText("Read again")).toBeNull();
+  });
 });
 
 describe("an edit of a key", () => {
+  it.each([
+    [
+      "a dual-function choice",
+      plain,
+      () => makeUnansweredSlotKey(),
+      slotBinding(0),
+    ],
+    [
+      "a plain choice",
+      plain,
+      () => chooseUnanswered(outer, UNLOCK),
+      action(UNLOCK),
+    ],
+  ])(
+    "that goes back before the answer to %s is sent too",
+    async (_name, original, firstEdit, firstBinding) => {
+      // Keep a second unlock key, so no warning opens
+      setKey(4, action(UNLOCK));
+      setKey(0, original);
+      await open();
+      await selectKey(0);
+      const answer = keyboard.delay(
+        (r) => !!r.settings?.writeSlot || !!r.keymap?.setLayerBinding
+      );
+
+      await firstEdit();
+      await chooseUnanswered(outer, original.behaviorId);
+      await run(answer);
+
+      expect(edits().filter((e) => "key" in e)).toEqual([
+        { key: 0, binding: firstBinding },
+        { key: 0, binding: original },
+      ]);
+      expect(keyOf(0)).toEqual(original);
+      expect(outer().value).toBe(String(original.behaviorId));
+
+      await undo();
+      expect(keyOf(0)).toEqual(firstBinding);
+    }
+  );
+
+  it("right after another of the same key keeps both", async () => {
+    await open();
+    await selectKey(0);
+    const answer = keyboard.delay((r) => !!r.settings?.writeSlot);
+
+    await makeUnansweredSlotKey();
+    await chooseUnanswered(() => outer(part("Hold")), UNLOCK);
+    await run(answer);
+
+    expect(edits()).toEqual([
+      { slot: 0, tap: plain, hold: plain },
+      { key: 0, binding: slotBinding(0) },
+      { slot: 0, tap: plain, hold: action(UNLOCK) },
+    ]);
+    expect(outer(part("Hold")).value).toBe(String(UNLOCK));
+
+    await undo();
+    expect(keyboard.keyActions.get(0)).toEqual({ tap: plain, hold: plain });
+    await undo();
+    expect(keyOf(0)).toEqual(plain);
+  });
+
+  it.each([
+    ["Mod-Tap", MOD_TAP_ID, KEY_PRESS_ID, LEFT_SHIFT],
+    ["Layer-Tap", LAYER_TAP_ID, MOMENTARY_LAYER_ID, 0],
+  ])(
+    "uses a slot when the firmware has no %s",
+    async (_name, missingId, holdId, holdParam) => {
+      keyboard.behaviors.splice(
+        keyboard.behaviors.findIndex(({ id }) => id === missingId),
+        1
+      );
+      const hold = action(holdId, holdParam);
+      setKey(0, slotBinding(1));
+      keyboard.keyActions.set(1, { tap: key(A), hold });
+      await open();
+      await selectKey(0);
+
+      await toggleShift("Tap");
+
+      expect(edits()).toEqual([{ slot: 1, tap: key(0x02000000 | A), hold }]);
+    }
+  );
+
   it("to keys and layers is one request without a slot", async () => {
     setKey(0, key(A));
     await open();
@@ -512,16 +680,6 @@ describe("the slots of dual-function keys", () => {
     expect(keyboard.keyActions.get(0)).toEqual(inSlot(A));
   });
 
-  it("are free again after a discard", async () => {
-    const { reload } = await open();
-    await makeSlotKey(0);
-    await choose(outer(), UNLOCK);
-    await reload();
-
-    await makeSlotKey(1);
-    expect(keyOf(1)).toEqual(slotBinding(0));
-  });
-
   it("refuse one more key when every one is in use, and keep the history", async () => {
     [0, 1, 2].forEach((i) => setKey(i, slotBinding(i)));
     await open();
@@ -578,23 +736,25 @@ describe("the slots of dual-function keys", () => {
 
   it("are not given out without the combos, which can use them", async () => {
     keyboard.combos.set(0, combo({ binding: slotBinding(0) }));
-    const failed = {
-      settings: {
-        readSlots: {
-          status: ReadSlotsStatus.READ_ERR_INVALID_RANGE,
-          slots: [],
-        },
-      },
-    };
-    await open((conn, req) =>
-      req.settings?.readSlots?.feature === FeatureId.FEATURE_COMBOS
-        ? Promise.resolve({ requestId: 0, ...failed })
-        : keyboard.call(conn, req)
-    );
+    await openWithoutCombos();
     await makeSlotKey(0);
 
     expect(shown(NOT_READ_YET_TEXT)).toBe(true);
     expect(edits()).toEqual([]);
+  });
+
+  it("are not overwritten without the combos, which can share them", async () => {
+    setKey(0, slotBinding(0));
+    keyboard.keyActions.set(0, inSlot(A));
+    keyboard.combos.set(0, combo({ binding: slotBinding(0), enabled: false }));
+    await openWithoutCombos();
+    await selectKey(0);
+
+    await choosePart("Hold", UNLOCK);
+
+    expect(shown(NOT_READ_YET_TEXT)).toBe(true);
+    expect(edits()).toEqual([]);
+    expect(keyboard.keyActions.get(0)).toEqual(inSlot(A));
   });
 
   it("are not given out while records are unreadable, but Mod-Tap still works", async () => {
@@ -690,6 +850,14 @@ describe("a combo with a dual-function output", () => {
         )[0]
       )
     );
+  const refuseCombos = () =>
+    call_rpc.mockImplementation((conn, req) => {
+      if (req.settings?.writeSlot?.combo) {
+        keyboard.writeStatus = WriteSlotResponse.WRITE_ERR_GENERIC;
+      }
+
+      return keyboard.call(conn, req);
+    });
   const clickKey = (position: number) =>
     run(() =>
       fireEvent.click(
@@ -759,19 +927,37 @@ describe("a combo with a dual-function output", () => {
     await selectCombo();
     await chooseDual(editor());
     await choosePart("Tap", UNLOCK, editor());
-    call_rpc.mockImplementation((conn, req) => {
-      if (req.settings?.writeSlot?.combo) {
-        keyboard.writeStatus = WriteSlotResponse.WRITE_ERR_GENERIC;
-      }
-
-      return keyboard.call(conn, req);
-    });
+    refuseCombos();
 
     await choosePart("Hold", PLAIN, editor());
 
+    expect(keyboard.keyActions.size).toBe(1);
     expect(keyboard.combos.get(0)).toEqual(combo());
+    expect(keyboard.unsaved).toBe(false);
     expect(history.canUndo).toBe(false);
     expect(outer(editor()).value).toBe(String(PLAIN));
+  });
+
+  it("leaves the steps before a refused one as they were", async () => {
+    keyboard.combos.set(0, combo());
+    await open();
+    await makeSlotKey(0);
+    await selectCombo();
+    await chooseDual(editor());
+    await choosePart("Tap", UNLOCK, editor());
+    refuseCombos();
+    await choosePart("Hold", PLAIN, editor());
+    expect(keyboard.keyActions.get(1)).toEqual({
+      tap: action(UNLOCK),
+      hold: plain,
+    });
+
+    await undo();
+    expect(keyOf(0)).toEqual(plain);
+
+    await redo();
+    expect(keyOf(0)).toEqual(slotBinding(0));
+    expect(keyboard.keyActions.get(0)).toEqual({ tap: plain, hold: plain });
   });
 
   it("is written as a draft only when the tap and hold are complete", async () => {

@@ -33,13 +33,20 @@ const media = action(KEY_PRESS_ID, MUTE);
 const layer = action(MOMENTARY_LAYER_ID, 5);
 const other = action(BLUETOOTH, 3, 2);
 
+const behaviors = Object.fromEntries(
+  [MOD_TAP_ID, LAYER_TAP_ID].map((id) => [
+    id,
+    { id, displayName: "", metadata: [] },
+  ])
+);
+
 describe("directBinding", () => {
   it.each([
     [key, shift, action(MOD_TAP_ID, LEFT_SHIFT, SHORTCUT)],
     [media, key, action(MOD_TAP_ID, SHORTCUT, MUTE)],
     [key, layer, action(LAYER_TAP_ID, 5, SHORTCUT)],
   ])("stores tap %o and hold %o in the key itself", (tap, hold, binding) => {
-    expect(directBinding({ tap, hold })).toEqual(binding);
+    expect(directBinding({ tap, hold }, behaviors)).toEqual(binding);
     expect(
       readDualFunction(binding, { slots: undefined, refusedIds: [] })
     ).toEqual({ tap, hold });
@@ -51,7 +58,7 @@ describe("directBinding", () => {
     [layer, key],
     [layer, layer],
   ])("needs a slot for tap %o and hold %o", (tap, hold) => {
-    expect(directBinding({ tap, hold })).toBeUndefined();
+    expect(directBinding({ tap, hold }, behaviors)).toBeUndefined();
   });
 });
 

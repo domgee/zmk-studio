@@ -55,6 +55,7 @@ const startActions = (
 });
 
 export interface BindingEditorProps {
+  // What was chosen last, also while the keyboard has not confirmed it. A choice that equals it is not sent
   output: KeyOutput;
   behaviors: BehaviorMap;
   layers: NamedLayer[];
@@ -199,9 +200,21 @@ export const BindingEditor = ({
               </fieldset>
             ))}
           </div>
-          {!isComplete(actions) && (
+          {dualFunctions.readAgain && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p>The dual-function keys could not be read from the keyboard.</p>
+              <button
+                type="button"
+                className="rounded bg-base-100 hover:bg-base-300 px-3 py-1"
+                onClick={dualFunctions.readAgain}
+              >
+                Read again
+              </button>
+            </div>
+          )}
+          {!isComplete(actions) && !(isEmpty && dualFunctions.readAgain) && (
             <p>
-              {isEmpty && dualFunctions?.slots
+              {isEmpty && dualFunctions.slots
                 ? "This key has no tap and hold yet."
                 : isEmpty
                   ? "The tap and hold of this key are not read from the keyboard yet."

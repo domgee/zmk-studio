@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { type KeyOutput, slotBinding } from "../dualFunction/model";
-import { KEY_PRESS_ID, LAYER_TAP_ID, MOMENTARY_LAYER_ID } from "./behaviorIds";
+import {
+  KEY_ACTIONS_ID,
+  KEY_PRESS_ID,
+  LAYER_TAP_ID,
+  MOMENTARY_LAYER_ID,
+} from "./behaviorIds";
 import { bindingLabel } from "./bindingLabel";
 
 const key = { name: "Key", hidUsage: { keyboardMax: 255, consumerMax: 4095 } };
@@ -45,6 +50,30 @@ describe("bindingLabel", () => {
 
   it("tells when the firmware lacks the behavior", () => {
     expect(label(8)).toBe("Unknown output");
+  });
+
+  it.each([
+    ["an empty slot", { slots: [undefined, undefined], refusedIds: [] }],
+    ["slots that are not read", { slots: undefined, refusedIds: [] }],
+    ["a firmware whose slots the app cannot read", undefined],
+  ])("shows no slot number for %s", (_name, keys) => {
+    const withSlots = {
+      ...behaviors,
+      [KEY_ACTIONS_ID]: {
+        id: KEY_ACTIONS_ID,
+        displayName: "Dual-function",
+        metadata: [
+          {
+            param1: [{ name: "Slot", range: { min: 0, max: 79 } }],
+            param2: [],
+          },
+        ],
+      },
+    };
+
+    expect(bindingLabel(slotBinding(2), withSlots, layers, keys)).toBe(
+      "Dual-function"
+    );
   });
 
   it("names the tap and the hold of a dual-function output", () => {

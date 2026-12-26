@@ -3,8 +3,10 @@ import type { BehaviorBinding } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { BehaviorMap } from "../device/useDeviceData";
 import {
   type DualFunctionKeys,
+  isDualFunction,
   type KeyOutput,
   readDualFunction,
+  slotOf,
 } from "../dualFunction/model";
 import {
   hid_usage_get_label,
@@ -14,6 +16,8 @@ import { removedLayerName, type NamedLayer } from "../keyboard/namedLayers";
 import { all_mods, mod_labels } from "./HidUsagePicker";
 import { KEY_PRESS_ID, MOMENTARY_LAYER_ID } from "./behaviorIds";
 import { findParameterSet, validateValue } from "./parameters";
+
+export const DUAL_FUNCTION_NAME = "Dual-function";
 
 function usageLabel(usage: number): string {
   const [page, id] = hid_usage_page_and_id_from_usage(usage);
@@ -95,7 +99,7 @@ export function actionLabel(
   return singleLabel(action, behaviors, layers, isKeyOrLayer);
 }
 
-// Describe what a key or a combo does in one line
+// Describe what a key or a combo does in one line, without the slot number of a tap and hold that are not known
 export function bindingLabel(
   output: KeyOutput,
   behaviors: BehaviorMap,
@@ -108,7 +112,7 @@ export function bindingLabel(
     return `Tap ${actionLabel(tap, behaviors, layers)}, hold ${actionLabel(hold, behaviors, layers)}`;
   }
 
-  return "behaviorId" in output
-    ? singleLabel(output, behaviors, layers)
-    : "Dual-function";
+  return isDualFunction(output) || slotOf(output) !== undefined
+    ? DUAL_FUNCTION_NAME
+    : singleLabel(output, behaviors, layers);
 }

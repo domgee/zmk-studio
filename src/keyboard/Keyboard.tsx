@@ -48,6 +48,13 @@ function findLayer(keymap: Keymap | undefined, layerId: number): Layer {
   return layer;
 }
 
+// An output that is queued or waits for its answer
+interface PendingOutput {
+  layerId: number;
+  keyPosition: number;
+  output: KeyOutput;
+}
+
 export default function Keyboard() {
   const {
     behaviors,
@@ -73,6 +80,7 @@ export default function Keyboard() {
     number | undefined
   >(undefined);
   const [pickerVersion, setPickerVersion] = useState(0);
+  const [pendingOutputs, setPendingOutputs] = useState<PendingOutput[]>([]);
   const [unlockWarning, setUnlockWarning] = useState<
     { label: string; goOn: () => void } | undefined
   >(undefined);
@@ -180,6 +188,9 @@ export default function Keyboard() {
       }
 
       async function update(confirmed: boolean) {
+        const pending = { layerId, keyPosition, output };
+        setPendingOutputs((outputs) => [...outputs, pending]);
+
         const done = await undoRedo?.doIt(async () => {
           // Read the old value here, since an edit queued before this one may have changed it
           const oldBinding = findLayer(getKeymap(), layerId).bindings[
@@ -212,6 +223,7 @@ export default function Keyboard() {
           return () => setBinding(oldBinding);
         });
 
+        setPendingOutputs((outputs) => outputs.filter((o) => o !== pending));
         if (!done) {
           resetPicker();
         }
@@ -240,6 +252,21 @@ export default function Keyboard() {
 
     return keymap.layers[selectedLayerIndex].bindings[selectedKeyPosition];
   }, [keymap, selectedLayerIndex, selectedKeyPosition]);
+
+  // Edit what was chosen last, so a choice that goes back to the confirmed binding is sent too
+  const editedOutput = useMemo(() => {
+    const layerId = keymap?.layers[selectedLayerIndex]?.id;
+    const pending = pendingOutputs.filter(
+      (o) => o.layerId === layerId && o.keyPosition === selectedKeyPosition
+    );
+    return pending.pop()?.output ?? selectedBinding;
+  }, [
+    keymap,
+    pendingOutputs,
+    selectedBinding,
+    selectedKeyPosition,
+    selectedLayerIndex,
+  ]);
 
   const moveLayer = useCallback(
     (start: number, end: number) => {
@@ -505,11 +532,11 @@ export default function Keyboard() {
           </select>
         </div>
       )}
-      {keymap && selectedBinding && (
+      {keymap && selectedBinding && editedOutput && (
         <div className="p-2 flex flex-col gap-3 col-start-2 row-start-2 bg-base-200 max-h-[50vh] overflow-auto">
           <BindingEditor
             key={`${keymap.layers[selectedLayerIndex].id}-${selectedKeyPosition}-${pickerVersion}`}
-            output={selectedBinding}
+            output={editedOutput}
             behaviors={behaviors}
             layers={namedLayers(keymap)}
             dualFunctions={dualFunctions}

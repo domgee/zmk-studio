@@ -13,10 +13,14 @@ import {
   MetaError,
   RpcTimeoutError,
 } from "@zmkfirmware/zmk-studio-ts-client";
+import { KEY_ACTIONS_ID } from "./behaviors/behaviorIds";
+import { slotBinding } from "./dualFunction/model";
 import {
+  DUAL_FUNCTION_BEHAVIORS,
   FakeKeyboard,
   infoWithBackup,
   infoWithCombos,
+  infoWithDualFunction,
   PLAIN,
   UNLOCK,
 } from "./test/fakeKeyboard";
@@ -590,6 +594,87 @@ describe("App", () => {
       await click(/About/);
 
       expect(screen.getByText("Last settings load: 2.3 ms")).toBeTruthy();
+    });
+  });
+
+  describe("with dual-function keys", () => {
+    const DUAL = String(KEY_ACTIONS_ID);
+    const keyAt = (position: number) => keyboard.stored[0].bindings[position];
+    const selectKey = (position: number) =>
+      step(() =>
+        fireEvent.click(document.querySelectorAll("button.group")[position])
+      );
+    const choose = (index: number, behaviorId: number | string) =>
+      step(() =>
+        fireEvent.change(
+          screen.getAllByRole("combobox", { name: "Behavior" })[index],
+          { target: { value: String(behaviorId) } }
+        )
+      );
+    // Give the key a tap and hold that need a slot
+    const makeSlotKey = async (position: number) => {
+      await selectKey(position);
+      await choose(0, DUAL);
+      await choose(1, PLAIN);
+      await choose(2, PLAIN);
+    };
+    const undoButton = () =>
+      screen.getByLabelText<HTMLButtonElement>("Undo").closest("button")!;
+
+    // Leave a slot that only the undo history refers to
+    const leaveSlotInHistory = async () => {
+      await openApp(() => {
+        keyboard.info = infoWithDualFunction();
+        keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+      });
+      await makeSlotKey(0);
+      expect(keyAt(0)).toEqual(slotBinding(0));
+      await choose(0, UNLOCK);
+      await makeSlotKey(1);
+      expect(keyAt(1)).toEqual(slotBinding(1));
+    };
+
+    it("goes back to the saved keys with a discard, and uses their slots again", async () => {
+      await leaveSlotInHistory();
+
+      await step(() =>
+        fireEvent.click(screen.getByLabelText("Discard").closest("button")!)
+      );
+
+      expect(commands()).toEqual(["discard"]);
+      expect([keyAt(0), keyAt(1)].map((b) => b.behaviorId)).toEqual([
+        PLAIN,
+        PLAIN,
+      ]);
+      expect(undoButton().disabled).toBe(true);
+      await makeSlotKey(2);
+      expect(keyAt(2)).toEqual(slotBinding(0));
+    });
+
+    it("keeps the keys over a lost connection, and uses free slots again", async () => {
+      await leaveSlotInHistory();
+      await step(() => keyboard.notifications.close());
+      mocks.connect.mockResolvedValue({
+        abortController: new AbortController(),
+      });
+      mocks.create_rpc_connection.mockReturnValue({
+        notification_readable: new ReadableStream({
+          start: (controller) => {
+            keyboard.notifications = controller;
+          },
+        }),
+      });
+      await click("Port");
+
+      await selectKey(1);
+      expect(
+        screen
+          .getAllByRole<HTMLSelectElement>("combobox", { name: "Behavior" })
+          .map((select) => select.value)
+      ).toEqual([DUAL, String(PLAIN), String(PLAIN)]);
+      expect(undoButton().disabled).toBe(true);
+      await makeSlotKey(2);
+      expect([keyAt(1), keyAt(2)]).toEqual([slotBinding(1), slotBinding(0)]);
     });
   });
 

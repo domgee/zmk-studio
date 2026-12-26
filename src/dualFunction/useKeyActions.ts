@@ -18,6 +18,7 @@ import {
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import type { ComboSlots } from "../combos/model";
 import { slotCountOf, supportsDualFunction } from "../device/featureDetect";
+import type { BehaviorMap } from "../device/useDeviceData";
 import { readSlots } from "../device/readSlots";
 import { useUnlockedData } from "../device/useUnlockedData";
 import { useNotices } from "../misc/Notices";
@@ -79,7 +80,8 @@ export type PlaceOutput = (
 export function useKeyActions(
   settingsInfo: Info | null | undefined,
   getKeymap: () => Keymap | undefined,
-  confirmedCombos: RefObject<ComboSlots | undefined>
+  confirmedCombos: RefObject<ComboSlots | undefined>,
+  behaviors: BehaviorMap
 ) {
   const connection = useContext(ConnectionContext);
   const { historyId, clearOlderHistory, onActionStart } =
@@ -135,8 +137,12 @@ export function useKeyActions(
     [onActionStart, getReserved, getReferences]
   );
 
-  // Pick a slot that nothing refers to. Call it only inside an action of the undo queue
-  const pickSlot = useCallback((): number => {
+  // Refuse to go on until everything that can refer to a slot is known
+  const requireReferences = useCallback(() => {
+    if (!latestSlots.current && keyActionsFailed) {
+      throw new UserError(KEY_ACTIONS_UNREAD_TEXT);
+    }
+
     if (
       !getKeymap() ||
       !latestSlots.current ||
@@ -144,7 +150,10 @@ export function useKeyActions(
     ) {
       throw new UserError(NOT_READ_YET_TEXT);
     }
+  }, [getKeymap, latestSlots, keyActionsFailed, hasCombos, confirmedCombos]);
 
+  // Pick a slot that nothing refers to. Call it only inside an action of the undo queue
+  const pickSlot = useCallback((): number => {
     if (unreadableRecords > 0) {
       throw new UserError(UNREADABLE_TEXT);
     }
@@ -170,10 +179,6 @@ export function useKeyActions(
     getReserved().add(slot);
     return slot;
   }, [
-    getKeymap,
-    latestSlots,
-    hasCombos,
-    confirmedCombos,
     unreadableRecords,
     getReferences,
     getReserved,
@@ -223,10 +228,12 @@ export function useKeyActions(
         return { binding: output };
       }
 
-      const direct = directBinding(output);
+      const direct = directBinding(output, behaviors);
       if (direct) {
         return { binding: direct };
       }
+
+      requireReferences();
 
       // Write to the slot of the key only when its actions are known, since an empty one can stand for a damaged record
       const ownSlot = slotOf(old);
@@ -247,20 +254,32 @@ export function useKeyActions(
       await sendKeyActions(kept.slot, output);
       return { binding: slotBinding(kept.slot) };
     },
-    [getReferences, latestSlots, pickSlot, sendKeyActions]
+    [
+      behaviors,
+      getReferences,
+      latestSlots,
+      pickSlot,
+      requireReferences,
+      sendKeyActions,
+    ]
   );
 
   const refusedIds = settingsInfo?.keyActionRefusedBehaviors;
   const dualFunctions = useMemo<DualFunctionKeys | undefined>(
-    () => (isSupported ? { slots, refusedIds: refusedIds ?? [] } : undefined),
-    [isSupported, slots, refusedIds]
+    () =>
+      isSupported
+        ? {
+            slots,
+            refusedIds: refusedIds ?? [],
+            readAgain: keyActionsFailed ? refreshKeyActions : undefined,
+          }
+        : undefined,
+    [isSupported, slots, refusedIds, keyActionsFailed, refreshKeyActions]
   );
 
   return {
     // Undefined when the firmware has no dual-function keys
     dualFunctions,
-    keyActionsFailed,
-    refreshKeyActions,
     placeOutput,
   };
 }

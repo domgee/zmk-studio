@@ -28,6 +28,8 @@ export const hid_usage_page_and_id_from_usage = (
   usage: number
 ): [number, number] => [(usage >> 16) & 0xffff, usage & 0xffff];
 
+export const hasModifiers = (usage: number) => usage >>> 24 !== 0;
+
 export const hid_usage_page_get_ids = (
   usage_page: number
 ): UsagePageInfo | undefined => UsagePages.find((p) => p.Id === usage_page);

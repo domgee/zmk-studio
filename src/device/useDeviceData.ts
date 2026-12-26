@@ -289,7 +289,8 @@ export function useDeviceData() {
   const keyActions = useKeyActions(
     info.settingsInfo,
     keymap.getKeymap,
-    confirmedCombos
+    confirmedCombos,
+    behaviors
   );
   const combos = useCombos(
     info.settingsInfo,
