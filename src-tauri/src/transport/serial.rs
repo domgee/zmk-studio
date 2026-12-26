@@ -99,6 +99,8 @@ pub async fn serial_list_devices(app_handle: AppHandle) -> Result<Vec<super::com
 
     let mut candidates = ports
         .into_iter()
+        // Skip the second name macOS gives each port
+        .filter(|pi| !cfg!(target_os = "macos") || !pi.port_name.starts_with("/dev/tty."))
         .filter_map(|pi| {
             if let SerialPortType::UsbPort(u) = pi.port_type {
                 Some(super::commands::AvailableDevice {
