@@ -8,6 +8,7 @@ import {
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import {
+  BATTERY_PERCENTAGE,
   defaultLedOptions,
   DUAL_FUNCTION_BEHAVIORS,
   FakeKeyboard,
@@ -128,6 +129,8 @@ const chooseColor = (color: number) =>
 const selectLayer = (name: string) =>
   click(within(screen.getByRole("list", { name: "Layers" })).getByText(name));
 
+const selectLayerTab = (name: string) => click(screen.getAllByText(name)[0]);
+
 // Get the colours of a layer with these at the first keys
 const colors = (...first: number[]) =>
   Array.from({ length: LED_KEY_COUNT }, (_, i) => first[i] ?? NONE);
@@ -138,7 +141,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   keyboard = new FakeKeyboard(LED_KEY_COUNT);
   keyboard.info = infoWithLed();
-  keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+  keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS, BATTERY_PERCENTAGE);
   call_rpc.mockImplementation(keyboard.call);
 });
 
@@ -191,6 +194,21 @@ describe("painting", () => {
     });
 
     expect(keyboard.ledColors.get(0)).toEqual(colors(3));
+  });
+
+  it("ends a stroke when the window loses the focus", async () => {
+    await open();
+    await chooseColor(3);
+
+    await run(() => {
+      down(0);
+      enter(1);
+      fireEvent.blur(window);
+      enter(2);
+    });
+
+    expect(keyboard.ledColors.get(0)).toEqual(colors(3, 3));
+    expect(writes()).toHaveLength(1);
   });
 
   it("drops a stroke that the system cancels", async () => {
@@ -400,6 +418,69 @@ describe("a colour of the palette", () => {
 
     expect(writes()).toEqual([]);
   });
+
+  describe("entered as text", () => {
+    const field = () => screen.getByLabelText<HTMLInputElement>("Colour value");
+    const HINT = "Enter a colour like #FF8000.";
+    const type = (value: string) =>
+      act(async () => {
+        field().focus();
+        fireEvent.change(field(), { target: { value } });
+      });
+    const press = (key: string) =>
+      run(() => fireEvent.keyDown(field(), { key }));
+
+    it("is written once with Enter", async () => {
+      expect(field().value).toBe("#220000");
+
+      await type("#00FF");
+      expect(colorNames()[0]).toBe("#220000");
+      await type("00FF00");
+      expect(picker().value).toBe("#00ff00");
+      await press("Enter");
+      await run(() => field().blur());
+
+      expect(stored(2)).toEqual([0, 255, 0]);
+      expect(writes()).toHaveLength(1);
+      expect(field().value).toBe("#00FF00");
+    });
+
+    it("is written when the field is left, but not for the picker beside it", async () => {
+      await type("#00ff00");
+      await run(() => picker().focus());
+      expect(writes()).toEqual([]);
+
+      await run(() => button("Fill layer").focus());
+      expect(stored(2)).toEqual([0, 255, 0]);
+      expect(writes()).toHaveLength(1);
+    });
+
+    it("goes back with Escape", async () => {
+      await type("#00ff00");
+      await press("Escape");
+      await run(() => field().blur());
+
+      expect(writes()).toEqual([]);
+      expect(field().value).toBe("#220000");
+    });
+
+    it("is refused when it is no colour, until it is corrected or another colour is chosen", async () => {
+      await type("green");
+      await run(() => field().blur());
+      expect(screen.getByText(HINT)).toBeTruthy();
+      expect(field().value).toBe("green");
+
+      await type("#00ff0");
+      expect(screen.queryByText(HINT)).toBeNull();
+      await press("Enter");
+      expect(screen.getByText(HINT)).toBeTruthy();
+
+      await chooseColor(3);
+      expect(screen.queryByText(HINT)).toBeNull();
+      expect(field().value).toBe("#330000");
+      expect(writes()).toEqual([]);
+    });
+  });
 });
 
 describe("the turn-off time", () => {
@@ -460,9 +541,60 @@ describe("the turn-off time", () => {
     expect(screen.getByText(RANGE)).toBeTruthy();
     expect(time().value).toBe("30");
   });
+
+  it("keeps what is typed while a time is refused", async () => {
+    await open();
+    const answer = keyboard.delay((r) => !!r.settings?.writeSlot);
+    keyboard.writeStatus = WriteSlotResponse.WRITE_ERR_INVALID_TIMING;
+    act(() => {
+      fireEvent.change(time(), { target: { value: "45" } });
+      fireEvent.blur(time());
+    });
+
+    const field = time();
+    act(() => {
+      field.focus();
+      fireEvent.change(field, { target: { value: "50" } });
+    });
+    await run(answer);
+
+    expect(time()).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("50");
+    expect(keyboard.ledOptions.timeoutS).toBe(30);
+
+    await run(() => fireEvent.keyDown(field, { key: "Enter" }));
+    expect(keyboard.ledOptions.timeoutS).toBe(50);
+  });
 });
 
 describe("the battery key", () => {
+  it("is put on a key for either half, which its face tells", async () => {
+    await open();
+    await show("keys");
+    await click(keys()[0]);
+    await run(() =>
+      fireEvent.change(screen.getByRole("combobox", { name: "Behavior" }), {
+        target: { value: String(BATTERY_PERCENTAGE.id) },
+      })
+    );
+    const binding = () => keyboard.stored[0].bindings[0];
+    expect(binding()).toMatchObject({
+      behaviorId: BATTERY_PERCENTAGE.id,
+      param1: 0,
+    });
+    expect(keys()[0].textContent).toBe("BatteryLeft");
+
+    const half = screen.getByRole("option", { name: "Right" }).parentElement!;
+    await run(() => fireEvent.change(half, { target: { value: "1" } }));
+
+    expect(binding()).toMatchObject({
+      behaviorId: BATTERY_PERCENTAGE.id,
+      param1: 1,
+    });
+    expect(keys()[0].textContent).toBe("BatteryRight");
+  });
+
   it("gets its colours, with a background that can be off", async () => {
     await open();
 
@@ -556,6 +688,42 @@ describe("the LED settings", () => {
     expect(keys()).toHaveLength(LED_KEY_COUNT);
   });
 
+  it.each([
+    ["lacks a layer", () => [{ slot: 0, colors: colors() }]],
+    [
+      "has another number of keys",
+      () => [0, 1].map((slot) => ({ slot, colors: [NONE] })),
+    ],
+  ])("can be read again when the answer %s", async (_, makeRecords) => {
+    let isBroken = true;
+    call_rpc.mockImplementation((conn, req) =>
+      isBroken &&
+      req.settings?.readSlots?.feature === FeatureId.FEATURE_LED_COLORS
+        ? Promise.resolve({
+            requestId: 0,
+            settings: {
+              readSlots: {
+                status: ReadSlotsStatus.READ_OK,
+                slots: makeRecords().map(({ slot, colors }) => ({
+                  slot,
+                  ledLayerColors: { colors: Uint8Array.from(colors) },
+                })),
+              },
+            },
+          })
+        : keyboard.call(conn, req)
+    );
+    await open();
+    expect(keys()).toEqual([]);
+
+    isBroken = false;
+    await act(async () => {
+      fireEvent.click(button("Read again"));
+      await settle();
+    });
+    expect(keys()).toHaveLength(LED_KEY_COUNT);
+  });
+
   it("are read again after a discard", async () => {
     keyboard.ledColors.set(0, colors(2));
     await open();
@@ -600,4 +768,41 @@ describe("the LED settings", () => {
     await undo();
     expect(keyboard.ledColors.get(1)).toEqual(colors(7));
   });
+
+  it.each([
+    ["Fill layer", "L1"],
+    ["Copy", "L1"],
+    ["Copy", "L0"],
+  ])(
+    "do not reach a new layer that took the id of a removed one with %s on %s",
+    async (name, shown) => {
+      keyboard.ledColors.set(0, colors(7));
+      await open();
+      await show("keys");
+      await selectLayerTab("L1");
+      const answer = keyboard.delay((r) => !!r.keymap?.removeLayer);
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("Remove layer"));
+        fireEvent.click(screen.getByLabelText("Add layer"));
+      });
+      await show("leds");
+      await act(async () => {
+        fireEvent.click(
+          within(screen.getByRole("list", { name: "Layers" })).getByText(shown)
+        );
+      });
+      await act(async () => {
+        fireEvent.click(button(name));
+      });
+
+      await run(answer);
+
+      expect(keyboard.order).toEqual([0, 1]);
+      expect(writes()).toEqual([]);
+      expect(keyboard.ledColors.get(0)).toEqual(colors(7));
+      expect(
+        screen.getByText("The layer is not in the keymap anymore.")
+      ).toBeTruthy();
+    }
+  );
 });

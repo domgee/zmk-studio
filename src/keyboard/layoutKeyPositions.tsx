@@ -7,6 +7,7 @@ import { KEY_PRESS_ID } from "../behaviors/behaviorIds";
 import {
   actionLabel,
   bindingLabel,
+  choiceLabel,
   DUAL_FUNCTION_NAME,
 } from "../behaviors/bindingLabel";
 import type { BehaviorMap } from "../device/useDeviceData";
@@ -50,6 +51,10 @@ export function keyPhysicalAttrsToPositions(
   }));
 }
 
+const SmallLabel = ({ text }: { text: string }) => (
+  <span className="text-xs text-center line-clamp-3 px-1">{text}</span>
+);
+
 // Label every key with what it does on a layer
 export const renderLayerKey =
   (
@@ -78,9 +83,7 @@ export const renderLayerKey =
           tap.behaviorId === KEY_PRESS_ID && !hasModifiers(tap.param1) ? (
             <HidUsageLabel hid_usage={tap.param1} />
           ) : (
-            <span className="text-xs text-center line-clamp-3 px-1">
-              {tapLabel}
-            </span>
+            <SmallLabel text={tapLabel} />
           ),
       };
     }
@@ -94,10 +97,15 @@ export const renderLayerKey =
       };
     }
 
+    const choice = choiceLabel(binding, behaviors);
     return {
       id,
       header: behaviors[binding.behaviorId]?.displayName || "Unknown",
-      children: <HidUsageLabel hid_usage={binding.param1} />,
+      children: choice ? (
+        <SmallLabel text={choice} />
+      ) : (
+        <HidUsageLabel hid_usage={binding.param1} />
+      ),
     };
   };
 

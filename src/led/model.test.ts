@@ -50,7 +50,8 @@ describe("the LED settings", () => {
     const read = toLedSettings(
       [{ slot: 4, ledLayerColors }],
       [{ slot: 0, ledPalette }],
-      [{ slot: 0, ledOptions: options }]
+      [{ slot: 0, ledOptions: options }],
+      3
     )!;
 
     expect(read).toEqual({
@@ -74,10 +75,24 @@ describe("the LED settings", () => {
   it("are missing without a palette or options", () => {
     const palette = [{ slot: 0, ledPalette: { rgb: Uint8Array.of(0, 0, 0) } }];
 
-    expect(toLedSettings([], [], [{ slot: 0, ledOptions: options }])).toBe(
-      undefined
-    );
-    expect(toLedSettings([], palette, [])).toBeUndefined();
+    expect(
+      toLedSettings([], [], [{ slot: 0, ledOptions: options }], 3)
+    ).toBeUndefined();
+    expect(toLedSettings([], palette, [], 3)).toBeUndefined();
+  });
+
+  it.each([2, 4])("are missing with a layer of 3 keys for %i keys", (count) => {
+    const ledLayerColors = { colors: Uint8Array.of(1, 255, 2) };
+    const ledPalette = { rgb: Uint8Array.of(0, 0, 0) };
+
+    expect(
+      toLedSettings(
+        [{ slot: 4, ledLayerColors }],
+        [{ slot: 0, ledPalette }],
+        [{ slot: 0, ledOptions: options }],
+        count
+      )
+    ).toBeUndefined();
   });
 
   it("take over one part and keep the rest", () => {

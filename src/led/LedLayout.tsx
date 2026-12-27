@@ -22,7 +22,7 @@ interface Stroke {
 
 const PRIMARY_BUTTON = 0;
 
-// Collect the keys the pointer passes while its button is down, and hand them over when it goes up anywhere
+// Collect the keys the pointer passes while its button is down, and hand them over when it goes up anywhere or the window loses the focus
 function useStroke(
   color: number,
   onPaint: (positions: ReadonlySet<number>, color: number) => void
@@ -59,13 +59,15 @@ function useStroke(
     end(true);
     setStroke({ positions: new Set([position]), color });
 
-    const onPointerUp = () => end(true);
-    const onPointerCancel = () => end(false);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerCancel);
+    const onEnd = () => end(true);
+    const onCancel = () => end(false);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("blur", onEnd);
+    window.addEventListener("pointercancel", onCancel);
     stopListening.current = () => {
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("blur", onEnd);
+      window.removeEventListener("pointercancel", onCancel);
     };
   };
 

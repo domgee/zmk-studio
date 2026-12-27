@@ -510,10 +510,11 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     }
   };
 
-  // Give the LEDs back before the connection ends, unless the keyboard does not answer
+  // Give the LEDs back before the connection ends, unless the keyboard does not answer.
+  // The layers can still be read again after a Discard, which must not start the preview again
   const endPreview = () =>
     Promise.race([
-      ledPreview?.stop(),
+      ledPreview?.leave(),
       new Promise((resolve) => setTimeout(resolve, END_PREVIEW_LIMIT_MS)),
     ]);
 

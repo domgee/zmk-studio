@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { NamedLayer } from "../keyboard/namedLayers";
 import type { HexColor } from "../misc/color";
 import { ColorChoice } from "./ColorChoice";
-import { NO_COLOR, NO_COLOR_NAME } from "./model";
+import { HEX_COLOR_TEXT, NO_COLOR, NO_COLOR_NAME } from "./model";
 import { BUTTON_CLASS } from "./styles";
 import type { usePaletteDraft } from "./usePaletteDraft";
 
@@ -23,7 +23,7 @@ export interface PaletteBarProps {
 export const PaletteBar = ({
   palette,
   color,
-  paletteDraft: { setDraft, editorRef, onBlur },
+  paletteDraft: { draft, setDraft, isRefused, editorRef, onBlur },
   otherLayers,
   onColorChange,
   onFill,
@@ -31,6 +31,7 @@ export const PaletteBar = ({
   onCopy,
 }: PaletteBarProps) => {
   const [chosenId, setChosenId] = useState<number | undefined>();
+  const edit = (text: string) => setDraft({ index: color, text });
   const copyTarget =
     otherLayers.find(({ id }) => id === chosenId) ?? otherLayers[0];
 
@@ -42,23 +43,45 @@ export const PaletteBar = ({
           palette={palette}
           value={color}
           noneLabel={NO_COLOR_NAME}
-          onChange={onColorChange}
+          onChange={(newColor) => {
+            // Drop a value that was refused, since it belongs to the other colour
+            setDraft(undefined);
+            onColorChange(newColor);
+          }}
         />
         {color !== NO_COLOR && (
-          <label ref={editorRef} className="flex items-center gap-1">
-            Change this colour
+          <div
+            ref={editorRef}
+            className="flex flex-wrap items-center gap-2"
+            onBlur={onBlur}
+          >
+            <label className="flex items-center gap-1">
+              Change this colour
+              <input
+                type="color"
+                value={palette[color]}
+                // Take the focus, so that whatever comes next ends the edit
+                onClick={(e) => e.currentTarget.focus()}
+                onChange={(e) => {
+                  e.currentTarget.focus();
+                  edit(e.currentTarget.value);
+                }}
+              />
+            </label>
             <input
-              type="color"
-              value={palette[color]}
-              // Take the focus, so that whatever comes next ends the edit
-              onClick={(e) => e.currentTarget.focus()}
-              onChange={(e) => {
-                e.currentTarget.focus();
-                setDraft({ index: color, color: e.currentTarget.value });
-              }}
-              onBlur={onBlur}
+              type="text"
+              aria-label="Colour value"
+              className="w-24 h-8 px-1 rounded"
+              spellCheck={false}
+              value={
+                draft?.index === color
+                  ? draft.text
+                  : palette[color].toUpperCase()
+              }
+              onChange={(e) => edit(e.target.value)}
             />
-          </label>
+            {isRefused && <p role="alert">{HEX_COLOR_TEXT}</p>}
+          </div>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -96,8 +119,13 @@ export const PaletteBar = ({
       </div>
       <p className="opacity-70">
         Paint the keys of a layer with a colour of the palette. A key without a
-        colour shows the layer below when it is transparent there, and is dark
-        otherwise. A changed palette colour changes every key that uses it.
+        colour shows the layer below when the key is transparent on this layer,
+        and is dark otherwise. A changed palette colour changes every key that
+        uses it.
+      </p>
+      <p className="opacity-70">
+        While this section is open, the keyboard shows this layer, also when the
+        LEDs are switched off.
       </p>
     </div>
   );

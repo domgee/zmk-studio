@@ -1,6 +1,8 @@
 // A colour as "#rrggbb"
 export type HexColor = string;
 
+const HEX_COLOR = /^#?([0-9a-f]{6})$/i;
+
 const toLinear = (channel: number) => {
   const value = channel / 255;
   return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
@@ -11,6 +13,12 @@ export const toChannels = (color: HexColor): number[] =>
 
 export const fromChannels = (channels: Iterable<number>): HexColor =>
   `#${[...channels].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+
+// Read a colour the user typed, or get undefined when it is none
+export function parseHexColor(text: string): HexColor | undefined {
+  const digits = HEX_COLOR.exec(text.trim())?.[1];
+  return digits && `#${digits.toLowerCase()}`;
+}
 
 // Get black or white, whichever has the higher contrast on the colour
 export function readableOn(color: HexColor): HexColor {

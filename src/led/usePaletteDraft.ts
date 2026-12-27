@@ -5,19 +5,24 @@ import {
   useRef,
   useState,
 } from "react";
-import type { HexColor } from "../misc/color";
+import { type HexColor, parseHexColor } from "../misc/color";
 
 interface PaletteDraft {
   index: number;
-  color: HexColor;
+  // What the user entered, which is not always a colour
+  text: string;
 }
+
+const dropsDraft = (target: EventTarget | null) =>
+  target instanceof Element && !!target.closest("[data-drops-draft]");
 
 // Hold a colour of the palette while the user edits it, and hand it over once when the edit ends
 export function usePaletteDraft(
   onDone: (index: number, color: HexColor) => void
 ) {
-  const editorRef = useRef<HTMLLabelElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
   const [draft, setDraftState] = useState<PaletteDraft | undefined>();
+  const [isRefused, setIsRefused] = useState(false);
   const latest = useRef(draft);
 
   const latestOnDone = useRef(onDone);
@@ -26,18 +31,39 @@ export function usePaletteDraft(
   const setDraft = useCallback((value: PaletteDraft | undefined) => {
     latest.current = value;
     setDraftState(value);
+    setIsRefused(false);
   }, []);
 
   const commit = useCallback(() => {
     const { current } = latest;
-    if (current) {
-      setDraft(undefined);
-      latestOnDone.current(current.index, current.color);
+    if (!current) {
+      return;
     }
+
+    const color = parseHexColor(current.text);
+    if (!color) {
+      setIsRefused(true);
+      return;
+    }
+
+    setDraft(undefined);
+    latestOnDone.current(current.index, color);
   }, [setDraft]);
 
   // Leaving the section ends the edit too
   useEffect(() => commit, [commit]);
+
+  // End the edit for what the user went on to
+  const leaveFor = useCallback(
+    (target: EventTarget | null) => {
+      if (dropsDraft(target)) {
+        setDraft(undefined);
+      } else {
+        commit();
+      }
+    },
+    [commit, setDraft]
+  );
 
   const isEditing = draft !== undefined;
   useEffect(() => {
@@ -48,14 +74,17 @@ export function usePaletteDraft(
     // Do not rely on the focus alone, since a click does not always move it
     const onPointerDown = ({ target }: PointerEvent) => {
       if (!editorRef.current?.contains(target as Node)) {
-        commit();
+        leaveFor(target);
       }
     };
 
     const onKeyDown = ({ key }: KeyboardEvent) => {
       if (key === "Escape") {
         setDraft(undefined);
-      } else if (key === "Enter") {
+      } else if (
+        key === "Enter" &&
+        editorRef.current?.contains(document.activeElement)
+      ) {
         commit();
       }
     };
@@ -66,17 +95,20 @@ export function usePaletteDraft(
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [commit, isEditing, setDraft]);
+  }, [commit, isEditing, leaveFor, setDraft]);
 
   // Go on with the edit when only the window lost the focus, which the colour panel of the system can cause
   const onBlur = useCallback(
-    ({ target }: FocusEvent) => {
-      if (document.activeElement !== target) {
-        commit();
+    ({ target, relatedTarget }: FocusEvent) => {
+      if (
+        document.activeElement !== target &&
+        !editorRef.current?.contains(relatedTarget)
+      ) {
+        leaveFor(relatedTarget);
       }
     },
-    [commit]
+    [leaveFor]
   );
 
-  return { draft, setDraft, editorRef, onBlur };
+  return { draft, setDraft, isRefused, editorRef, onBlur };
 }

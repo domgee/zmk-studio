@@ -16,6 +16,8 @@ export const LOST_CONNECTION_TEXT =
 export const LAYER_REFUSED_TEXT =
   "The keyboard refused to remove this layer. The default layer must stay.";
 
+export const LAYER_GONE_TEXT = "The layer is not in the keymap anymore.";
+
 export const LAYER_REUSED_TEXT =
   "The keyboard reused a removed layer for the new one. The undo history was cleared.";
 

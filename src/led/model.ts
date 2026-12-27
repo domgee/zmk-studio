@@ -31,17 +31,24 @@ export type LedPart =
 // A change is worked out when its write runs, so it adds to the changes before it
 export interface LedChange {
   part: LedPart;
+  // The layers it reads or changes
+  layerIds: number[];
   apply: (settings: LedSettings) => LedSettings;
 }
 
+// Get the settings, or undefined when a record is missing or does not fit the keyboard
 export function toLedSettings(
   colors: Slot[],
   palette: Slot[],
-  options: Slot[]
+  options: Slot[],
+  keyCount: number
 ): LedSettings | undefined {
   const rgb = palette[0]?.ledPalette?.rgb;
   const ledOptions = options[0]?.ledOptions;
-  if (!rgb || !ledOptions) {
+  const hasOtherKeys = colors.some(
+    ({ ledLayerColors }) => ledLayerColors?.colors.length !== keyCount
+  );
+  if (!rgb || !ledOptions || hasOtherKeys) {
     return undefined;
   }
 
@@ -134,9 +141,11 @@ const changeColors = (
   update: (
     colors: readonly number[],
     settings: LedSettings
-  ) => readonly number[] | undefined
+  ) => readonly number[] | undefined,
+  layerIds = [layerId]
 ): LedChange => ({
   part: { kind: "colors", layerId },
+  layerIds,
   apply: (settings) => {
     const colors = settings.colors.get(layerId);
     return withColors(settings, layerId, colors && update(colors, settings));
@@ -159,13 +168,17 @@ export const clearLayer = (layerId: number): LedChange =>
   fillLayer(layerId, NO_COLOR);
 
 export const copyLayer = (fromId: number, toId: number): LedChange =>
-  changeColors(toId, (_, settings) => settings.colors.get(fromId));
+  changeColors(toId, (_, settings) => settings.colors.get(fromId), [
+    fromId,
+    toId,
+  ]);
 
 export const changePaletteColor = (
   index: number,
   color: HexColor
 ): LedChange => ({
   part: { kind: "palette" },
+  layerIds: [],
   apply: (settings) => ({
     ...settings,
     palette: settings.palette.map((old, i) => (i === index ? color : old)),
@@ -174,6 +187,7 @@ export const changePaletteColor = (
 
 export const changeLedOptions = (changes: Partial<LedOptions>): LedChange => ({
   part: { kind: "options" },
+  layerIds: [],
   apply: (settings) => ({
     ...settings,
     options: { ...settings.options, ...changes },
@@ -243,6 +257,8 @@ export const LED_UNREAD_TEXT =
 export const LED_NOT_READ_YET_TEXT =
   "The LED settings are not read from the keyboard yet.";
 export const DIGIT_KEYS_TEXT = "Pick ten different keys.";
+
+export const HEX_COLOR_TEXT = "Enter a colour like #FF8000.";
 
 const COLORS_REFUSED_TEXT = "The keyboard refused the colours.";
 

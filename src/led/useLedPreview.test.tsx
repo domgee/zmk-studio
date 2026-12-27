@@ -88,7 +88,7 @@ describe("the preview of a layer", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it("gives up after the second failed end", async () => {
+  it("stops trying after the second failed end, and tries again at the next stop", async () => {
     preview.show(1);
     await flush();
     call_rpc.mockImplementation(async () => ({
@@ -96,9 +96,29 @@ describe("the preview of a layer", () => {
     }));
 
     await preview.stop();
-    await preview.stop();
-
     expect(call_rpc).toHaveBeenCalledTimes(3);
+
+    call_rpc.mockImplementation(keyboard.call);
+    await preview.leave();
+    expect(keyboard.previewLayer).toBeUndefined();
+    expect(call_rpc).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows nothing anymore once the app leaves", async () => {
+    preview.show(0);
+    await flush();
+    const answer = holdPreviews();
+    const left = preview.leave();
+    preview.mayHaveEnded();
+    preview.show(1);
+    answer();
+    await left;
+    preview.show(1);
+    await flush();
+
+    expect(keyboard.previewLayer).toBeUndefined();
+    expect(keyboard.previews().at(-1)).toBeUndefined();
+    expect(keyboard.previews()).not.toContain(1);
   });
 
   it("tells once when a layer cannot be shown, and still ends", async () => {

@@ -61,6 +61,15 @@ function valueLabel(
   return undefined;
 }
 
+// Get the name of a first parameter that is one of a fixed set, or undefined for any other
+export const choiceLabel = (
+  { behaviorId, param1 }: BehaviorBinding,
+  behaviors: BehaviorMap
+): string | undefined =>
+  behaviors[behaviorId]?.metadata
+    .flatMap((set) => set.param1)
+    .find(({ constant }) => constant === param1)?.name;
+
 // Describe a behavior with its key or layer by name
 function singleLabel(
   { behaviorId, param1, param2 }: BehaviorBinding,

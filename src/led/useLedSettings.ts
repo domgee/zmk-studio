@@ -9,7 +9,11 @@ import { slotCountOf, supportsLed } from "../device/featureDetect";
 import { readSlots } from "../device/readSlots";
 import { useUnlockedData } from "../device/useUnlockedData";
 import { ConnectionContext } from "../rpc/ConnectionContext";
-import { ConnectionClosedError, UserError } from "../rpc/errors";
+import {
+  ConnectionClosedError,
+  LAYER_GONE_TEXT,
+  UserError,
+} from "../rpc/errors";
 import { call_rpc } from "../rpc/logging";
 import { UndoRedoContext } from "../undoRedo";
 import {
@@ -26,14 +30,19 @@ import {
   writeLedErrorText,
 } from "./model";
 
-async function readSettings(conn: RpcConnection, layerCount: number) {
+async function readSettings(
+  conn: RpcConnection,
+  layerCount: number,
+  keyCount: number
+) {
   const read = (feature: FeatureId, count: number) =>
     readSlots(() => conn, feature, count, LED_UNREAD_TEXT);
 
   const settings = toLedSettings(
     await read(FeatureId.FEATURE_LED_COLORS, layerCount),
     await read(FeatureId.FEATURE_LED_PALETTE, 1),
-    await read(FeatureId.FEATURE_LED_OPTIONS, 1)
+    await read(FeatureId.FEATURE_LED_OPTIONS, 1),
+    keyCount
   );
   if (!settings) {
     throw new UserError(LED_UNREAD_TEXT);
@@ -49,13 +58,14 @@ export function useLedSettings(settingsInfo: Info | null | undefined) {
 
   const isSupported = supportsLed(settingsInfo);
   const limits = settingsInfo?.limits;
+  const keyCount = limits?.ledKeyCount ?? 0;
   const layerCount = slotCountOf(settingsInfo, FeatureId.FEATURE_LED_COLORS);
   const read = useMemo(
     () =>
       isSupported
-        ? (conn: RpcConnection) => readSettings(conn, layerCount)
+        ? (conn: RpcConnection) => readSettings(conn, layerCount, keyCount)
         : undefined,
-    [isSupported, layerCount]
+    [isSupported, layerCount, keyCount]
   );
   const { data, latest, setData, failed, refresh } = useUnlockedData(read);
 
@@ -65,6 +75,13 @@ export function useLedSettings(settingsInfo: Info | null | undefined) {
   const updatePending = useCallback((changes: LedChange[]) => {
     latestPending.current = changes;
     setPending(changes);
+  }, []);
+
+  // How often a new layer got each id, since the keyboard gives the id of a removed layer to another one
+  const newLayers = useRef(new Map<number, number>());
+  const noteNewLayer = useCallback((layerId: number) => {
+    const count = newLayers.current.get(layerId) ?? 0;
+    newLayers.current.set(layerId, count + 1);
   }, []);
 
   // Write one part as it is in the given settings
@@ -96,11 +113,20 @@ export function useLedSettings(settingsInfo: Info | null | undefined) {
   // Make a change from what the settings are when the write runs, and tell whether something was written
   const changeLed = useCallback(
     async (change: LedChange): Promise<boolean> => {
+      const { part, apply, layerIds } = change;
+      const countNew = () => layerIds.map((id) => newLayers.current.get(id));
+      const countsBefore = countNew();
+
       updatePending([...latestPending.current, change]);
 
       try {
         return !!(await doIt?.(async () => {
-          const { part, apply } = change;
+          // Leave a layer alone that took the id of the one the user saw
+          const countsNow = countNew();
+          if (countsBefore.some((count, i) => count !== countsNow[i])) {
+            throw new UserError(LAYER_GONE_TEXT);
+          }
+
           const old = latest.current;
           if (!old || !partOf(old, part)) {
             throw new UserError(LED_NOT_READ_YET_TEXT);
@@ -126,11 +152,16 @@ export function useLedSettings(settingsInfo: Info | null | undefined) {
     [data, pending]
   );
 
+  // Tell whether the settings are there to be changed, also before React has rendered it
+  const canChangeLed = useCallback(() => !!latest.current, [latest]);
+
   return {
     // With the changes that are not answered yet. Undefined until they are read
     ledSettings,
     ledSettingsFailed: failed,
     refreshLedSettings: refresh,
+    noteNewLayer,
+    canChangeLed,
     changeLed,
   };
 }

@@ -15,30 +15,49 @@ const START_TIMEOUT_S = 30;
 
 interface TimeoutFieldProps {
   timeoutS: number;
+  // Goes up with every change that was not applied
+  refusals: number;
   limits: Limits;
   onChange: (timeoutS: number) => void;
 }
 
 // Take the time when the user leaves the fields, presses Enter or picks another unit
-const TimeoutField = ({ timeoutS, limits, onChange }: TimeoutFieldProps) => {
+const TimeoutField = ({
+  timeoutS,
+  refusals,
+  limits,
+  onChange,
+}: TimeoutFieldProps) => {
   const ref = useRef<HTMLDivElement>(null);
   const time = splitTimeout(timeoutS);
   const [text, setText] = useState(time.value.toString());
   const [unit, setUnit] = useState(time.unit);
   const [isRefused, setIsRefused] = useState(false);
+  // Set from the first change of the fields until a valid time is taken
+  const isEdited = useRef(false);
 
+  // Show the time of the keyboard, but keep what the user typed since the last change
   useEffect(() => {
+    if (isEdited.current) {
+      return;
+    }
+
     const time = splitTimeout(timeoutS);
     setText(time.value.toString());
     setUnit(time.unit);
     setIsRefused(false);
-  }, [timeoutS]);
+  }, [timeoutS, refusals]);
 
   const commit = (newUnit: TimeUnit) => {
     const entered = parseTimeout(text, newUnit, limits);
 
     setIsRefused(entered === undefined);
-    if (entered !== undefined && entered !== timeoutS) {
+    if (entered === undefined) {
+      return;
+    }
+
+    isEdited.current = false;
+    if (entered !== timeoutS) {
       onChange(entered);
     }
   };
@@ -61,7 +80,10 @@ const TimeoutField = ({ timeoutS, limits, onChange }: TimeoutFieldProps) => {
           className="w-20 h-8 px-1 rounded"
           min={1}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            isEdited.current = true;
+            setText(e.target.value);
+          }}
           onKeyDown={(e) => e.key === "Enter" && commit(unit)}
         />
         <select
@@ -70,6 +92,7 @@ const TimeoutField = ({ timeoutS, limits, onChange }: TimeoutFieldProps) => {
           value={unit}
           onChange={(e) => {
             const newUnit = e.target.value as TimeUnit;
+            isEdited.current = true;
             setUnit(newUnit);
             commit(newUnit);
           }}
@@ -129,18 +152,17 @@ export const LedOptionsPanel = ({
         </label>
         {timeoutS > 0 && (
           <TimeoutField
-            // Show the time of the keyboard again after a change that was not applied
-            key={refusals}
             timeoutS={timeoutS}
+            refusals={refusals}
             limits={limits}
             onChange={change}
           />
         )}
       </div>
       <p className="opacity-70">
-        The next key press or touchpad use turns them on again. The keyboard
-        shows the colours while the LEDs are switched on with the LED on/off
-        key. While this section is open it always shows this layer.
+        The next key press or touchpad use turns them on again. Outside this
+        section, the keyboard shows the colours while the LEDs are switched on
+        and the effect key is set to layer colours.
       </p>
     </fieldset>
   );

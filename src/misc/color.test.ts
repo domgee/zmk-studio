@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { fromChannels, readableOn, toChannels } from "./color";
+import { fromChannels, parseHexColor, readableOn, toChannels } from "./color";
 
 describe("colours", () => {
   it("convert between channels and text", () => {
     expect(fromChannels([0, 10, 255])).toBe("#000aff");
     expect(toChannels("#000aff")).toEqual([0, 10, 255]);
+  });
+
+  it.each([
+    ["#00AAff", "#00aaff"],
+    [" 00aaff ", "#00aaff"],
+    ["#0af", undefined],
+    ["#00aaffcc", undefined],
+    ["blue", undefined],
+    ["", undefined],
+  ])("read %j as %s", (text, color) => {
+    expect(parseHexColor(text)).toBe(color);
   });
 
   it.each([

@@ -16,6 +16,7 @@ import { Keymap as KeymapComp } from "./Keymap";
 import { ConnectionContext } from "../rpc/ConnectionContext";
 import {
   ConnectionClosedError,
+  LAYER_GONE_TEXT,
   LAYER_REFUSED_TEXT,
   LAYER_REUSED_TEXT,
   UserError,
@@ -42,7 +43,7 @@ import { useLocalStorageState } from "../misc/useLocalStorageState";
 function findLayer(keymap: Keymap | undefined, layerId: number): Layer {
   const layer = keymap?.layers.find((l) => l.id === layerId);
   if (!layer) {
-    throw new UserError("The layer is not in the keymap anymore.");
+    throw new UserError(LAYER_GONE_TEXT);
   }
 
   return layer;
@@ -62,6 +63,7 @@ export default function Keyboard() {
     setSelectedLayerIndex,
     refreshCombos,
     refreshLedSettings,
+    noteNewLayer,
     dualFunctions,
     placeOutput,
     pendingOutputs,
@@ -293,6 +295,8 @@ export default function Keyboard() {
       throw new UserError("The keyboard could not add a layer.");
     }
 
+    noteNewLayer(added.layer.id);
+
     // The keyboard takes a reused layer id out of the combos that had it and clears its colours, so none of them can be edited until they are read
     const slotsRead = Promise.all([refreshCombos(), refreshLedSettings()]);
 
@@ -308,6 +312,7 @@ export default function Keyboard() {
   }, [
     callKeymap,
     editKeymap,
+    noteNewLayer,
     refreshCombos,
     refreshLedSettings,
     setSelectedLayerIndex,
@@ -343,14 +348,16 @@ export default function Keyboard() {
         throw new UserError("The keyboard could not restore the layer.");
       }
 
+      // The app read no colours for the layer while it was removed
+      const colorsRead = refreshLedSettings();
+
       editKeymap((draft) => {
         draft.layers.splice(atIndex, 0, layer);
         draft.availableLayers--;
       });
       setSelectedLayerIndex(atIndex);
 
-      // The app read no colours for the layer while it was removed
-      await refreshLedSettings();
+      await colorsRead;
     },
     [callKeymap, editKeymap, refreshLedSettings, setSelectedLayerIndex]
   );

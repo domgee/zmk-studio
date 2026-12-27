@@ -120,6 +120,21 @@ export const LAYER_TAP: GetBehaviorDetailsResponse = {
   metadata: [{ param1: [LAYER_PARAMETER], param2: [KEY_PARAMETER] }],
 };
 
+// Add this to the behaviors of a keyboard with LEDs to use it
+export const BATTERY_PERCENTAGE: GetBehaviorDetailsResponse = {
+  id: 8,
+  displayName: "Battery Percentage",
+  metadata: [
+    {
+      param1: [
+        { name: "Left", constant: 0 },
+        { name: "Right", constant: 1 },
+      ],
+      param2: [],
+    },
+  ],
+};
+
 const KEY_ACTIONS_SLOTS = 3;
 
 // Add these to the behaviors of a keyboard with dual-function keys
@@ -1212,7 +1227,14 @@ export class FakeKeyboard {
           this.holdTapPositions.set(slot, value);
           break;
         case FeatureId.FEATURE_LED_COLORS:
-          this.ledColors.set(slot, value);
+          // Leave out the keys this keyboard lacks, and give the ones it has more no colour
+          this.ledColors.set(
+            slot,
+            Array.from(
+              { length: this.keyCount },
+              (_, i) => value[i] ?? NO_COLOR
+            )
+          );
           break;
         case FeatureId.FEATURE_LED_PALETTE:
           this.ledPalette = value;

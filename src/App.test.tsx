@@ -738,6 +738,12 @@ describe("App", () => {
       await click("LEDs");
     };
     const quit = () => step(() => mocks.events["quit-requested"]({}));
+    const disconnect = async () => {
+      await openMenu();
+      await step(() =>
+        fireEvent.click(screen.getByRole("menuitem", { name: "Disconnect" }))
+      );
+    };
 
     it("until another section is opened", async () => {
       await openLeds();
@@ -769,10 +775,7 @@ describe("App", () => {
 
     it("until the app disconnects", async () => {
       await openLeds();
-      await openMenu();
-      await step(() =>
-        fireEvent.click(screen.getByRole("menuitem", { name: "Disconnect" }))
-      );
+      await disconnect();
 
       expect(keyboard.previews()).toEqual([0, undefined]);
       expect(screen.queryByRole("tab", { name: "LEDs" })).toBeNull();
@@ -799,6 +802,86 @@ describe("App", () => {
 
       expect(keyboard.ledPalette.slice(3, 6)).toEqual([1, 2, 3]);
       expect(dialogIsOpen()).toBe(true);
+    });
+
+    describe.each(["Quit", "Disconnect"])("and never after %s", (way) => {
+      it.each(["Save", "Discard"])("with %s", async (choice) => {
+        await openLeds();
+        await click("Fill layer");
+        if (way === "Quit") {
+          await quit();
+        } else {
+          await disconnect();
+        }
+        expect(dialogIsOpen()).toBe(true);
+
+        await click(choice);
+        await step(() => {});
+
+        expect(commands()).toEqual([choice.toLowerCase()]);
+        expect(keyboard.previewLayer).toBeUndefined();
+        expect(keyboard.previews().length).toBeGreaterThan(1);
+        expect(keyboard.previews().at(-1)).toBeUndefined();
+        expect(mocks.destroy).toHaveBeenCalledTimes(way === "Quit" ? 1 : 0);
+      });
+    });
+
+    describe("while a colour is edited", () => {
+      const field = () =>
+        screen.getByLabelText<HTMLInputElement>("Colour value");
+      const enterColor = () =>
+        step(() => {
+          field().focus();
+          fireEvent.change(field(), { target: { value: "#010203" } });
+        });
+      const press = (name: string) =>
+        step(() => {
+          const target = screen.getByLabelText(name);
+          fireEvent.pointerDown(target, { button: 0 });
+          field().blur();
+          fireEvent.pointerUp(target, { button: 0 });
+          fireEvent.click(target);
+        });
+
+      it("undoes the step before it with Undo, and leaves Redo", async () => {
+        await openLeds();
+        await click("Fill layer");
+        const filled = keyboard.ledColors.get(0);
+        await enterColor();
+
+        await press("Undo");
+        expect(keyboard.slotEdits()).toHaveLength(2);
+        expect(keyboard.ledColors.get(0)).not.toEqual(filled);
+        expect(field().value).not.toBe("#010203");
+
+        await enterColor();
+        await press("Redo");
+        expect(keyboard.ledColors.get(0)).toEqual(filled);
+        expect(keyboard.slotEdits()).toHaveLength(3);
+      });
+
+      it.each([
+        ["the keyboard locks", () => keyboard.setLocked(true), []],
+        [
+          "the connection is lost",
+          () => keyboard.notifications.close(),
+          [LOST],
+        ],
+      ])("drops it without a word when %s", async (_, end, expected) => {
+        await openLeds();
+        await enterColor();
+
+        await step(end);
+
+        expect(keyboard.slotEdits()).toEqual([]);
+        const notices = screen
+          .queryAllByRole("button", { name: "Dismiss" })
+          .map((dismiss) => dismiss.closest("li")!.textContent);
+        // The dialog to connect shows them once more
+        expect([...new Set(notices)]).toEqual(
+          expected.map((text) => expect.stringMatching(text))
+        );
+      });
     });
 
     it("and quits also when the keyboard does not answer", async () => {

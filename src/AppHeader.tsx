@@ -16,6 +16,9 @@ import { Tooltip } from "./misc/Tooltip";
 import { GenericModal } from "./GenericModal";
 import type { Half } from "@zmkfirmware/zmk-studio-ts-client/settings";
 
+// Marks a button for the history, which must act on what was there before an unfinished edit
+const DROPS_DRAFT = { "data-drops-draft": true };
+
 export interface AppHeaderProps {
   connectedDeviceLabel?: string;
   unsaved?: boolean;
@@ -183,6 +186,7 @@ export const AppHeader = ({
             <Button
               className="flex items-center justify-center p-1.5 rounded enabled:hover:bg-base-300 disabled:opacity-50"
               isDisabled={!canUndo}
+              {...DROPS_DRAFT}
               onPress={onUndo}
             >
               <Undo2 className="inline-block w-4 mx-1" aria-label="Undo" />
@@ -195,6 +199,7 @@ export const AppHeader = ({
             <Button
               className="flex items-center justify-center p-1.5 rounded enabled:hover:bg-base-300 disabled:opacity-50"
               isDisabled={!canRedo}
+              {...DROPS_DRAFT}
               onPress={onRedo}
             >
               <Redo2 className="inline-block w-4 mx-1" aria-label="Redo" />

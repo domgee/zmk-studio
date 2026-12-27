@@ -8,6 +8,7 @@ import type {
   Limits,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { useDevice } from "../device/DeviceContext";
+import { parseHexColor } from "../misc/color";
 import { renderNamedLayerKey } from "../keyboard/layoutKeyPositions";
 import { namedLayers } from "../keyboard/namedLayers";
 import { BatteryKeyPanel } from "./BatteryKeyPanel";
@@ -56,7 +57,12 @@ export const LedSection = () => {
   );
   useShownLayer(ledPreview, keymap?.layers[layerIndex]?.id);
 
-  if (ledSettingsFailed) {
+  // Take a layer without colours as not read, since an empty one would hide what the keyboard has
+  const hasMissingLayer =
+    !!ledSettings &&
+    !!keymap?.layers.some(({ id }) => !ledSettings.colors.has(id));
+
+  if (ledSettingsFailed || hasMissingLayer) {
     return (
       <div className="flex flex-col items-start gap-2 p-4 bg-base-300">
         <p>{LED_UNREAD_TEXT}</p>
@@ -117,12 +123,20 @@ const Leds = ({
   color,
   onColorChange,
 }: LedsProps) => {
-  const { behaviors, dualFunctions, changeLed, setSelectedLayerIndex } =
-    useDevice();
+  const {
+    behaviors,
+    dualFunctions,
+    changeLed,
+    canChangeLed,
+    setSelectedLayerIndex,
+  } = useDevice();
   const [isPicking, setIsPicking] = useState(false);
-  const paletteDraft = usePaletteDraft((index, newColor) =>
-    changeLed(changePaletteColor(index, newColor))
-  );
+  const paletteDraft = usePaletteDraft((index, newColor) => {
+    // A lock or a lost connection ends the edit too, and then there is nothing to change
+    if (canChangeLed()) {
+      changeLed(changePaletteColor(index, newColor));
+    }
+  });
 
   const layer = keymap.layers[layerIndex];
   const layers = useMemo(() => namedLayers(keymap), [keymap]);
@@ -136,7 +150,7 @@ const Leds = ({
   const palette = useMemo(
     () =>
       settings.palette.map((stored, index) =>
-        index === draft?.index ? draft.color : stored
+        index === draft?.index ? parseHexColor(draft.text) ?? stored : stored
       ),
     [draft, settings.palette]
   );
@@ -181,7 +195,7 @@ const Leds = ({
               key={layer.id}
               layoutKeys={layout.keys}
               renderKey={renderKey}
-              colors={settings.colors.get(layer.id) ?? []}
+              colors={settings.colors.get(layer.id)!}
               palette={palette}
               color={color}
               onPaint={(positions, paintColor) =>

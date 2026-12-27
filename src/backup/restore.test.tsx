@@ -475,6 +475,31 @@ describe("a restore", () => {
       expect(keyboard.ledOptions).toEqual(options);
     });
 
+    it.each([
+      ["fewer", 10, [...painted.slice(0, 10), 255, 255]],
+      ["more", 14, painted],
+    ])(
+      "brings back the colours of a keyboard with %s keys",
+      async (_, count, expected) => {
+        const target = keyboard;
+        keyboard = new FakeKeyboard(count);
+        keyboard.info = target.info;
+        keyboard.ledColors.set(
+          1,
+          Array.from({ length: count }, (_, i) => i)
+        );
+        mocks.call_rpc.mockImplementation(keyboard.call);
+        openFile(await makeFile());
+
+        keyboard = target;
+        mocks.call_rpc.mockImplementation(keyboard.call);
+        await openApp();
+        await restore();
+
+        expect(keyboard.ledColors.get(1)).toEqual(expected);
+      }
+    );
+
     it("tells that an older backup resets them", async () => {
       const { info } = keyboard;
       keyboard.info = { ...infoWithBackup(), halves: info!.halves };

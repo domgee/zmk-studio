@@ -2,8 +2,9 @@ import { useId } from "react";
 import type { HexColor } from "../misc/color";
 import { colorName, NO_COLOR } from "./model";
 
-const CHECKED_CLASS =
-  "peer-checked:outline peer-checked:outline-2 peer-checked:outline-offset-2 peer-checked:outline-primary";
+// Outline the chosen colour, and put a ring inside the outline on the one with the keyboard focus
+const STATE_CLASS =
+  "peer-checked:outline peer-checked:outline-2 peer-checked:outline-offset-4 peer-checked:outline-primary peer-focus-visible:ring-4 peer-focus-visible:ring-accent";
 
 export interface ColorChoiceProps {
   label: string;
@@ -40,7 +41,7 @@ export const ColorChoice = ({
     <div
       role="radiogroup"
       aria-label={label}
-      className="flex flex-wrap items-center gap-2"
+      className="flex flex-wrap items-center gap-3"
     >
       {palette.map((color, index) => (
         <label
@@ -51,7 +52,7 @@ export const ColorChoice = ({
           {renderInput(index, colorName(color))}
           <span
             aria-hidden
-            className={`block size-7 rounded border border-solid border-gray-400 ${CHECKED_CLASS}`}
+            className={`block size-7 rounded border border-solid border-gray-400 ${STATE_CLASS}`}
             style={{ backgroundColor: color }}
           />
         </label>
@@ -61,7 +62,7 @@ export const ColorChoice = ({
           {renderInput(NO_COLOR, noneLabel)}
           <span
             aria-hidden
-            className={`flex items-center h-7 px-2 rounded border-2 border-dashed border-gray-400 ${CHECKED_CLASS}`}
+            className={`flex items-center h-7 px-2 rounded border-2 border-dashed border-gray-400 ${STATE_CLASS}`}
           >
             {noneLabel}
           </span>

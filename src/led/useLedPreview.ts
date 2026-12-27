@@ -15,6 +15,8 @@ export interface LedPreview {
   show: (layerId: number) => void;
   // End the preview and wait until the keyboard has answered. Without a preview nothing is sent
   stop: () => Promise<void>;
+  // Stop for good, since the app leaves the keyboard. Nothing is shown after it
+  leave: () => Promise<void>;
   // Tell that the keyboard ended the preview itself
   ended: () => void;
   // Tell that the keyboard may have ended the preview itself
@@ -47,6 +49,7 @@ export function createLedPreview(
   // Goes up with every request and with everything that makes its answer worthless
   let ticket = 0;
   let running: Promise<void> | undefined;
+  let hasLeft = false;
 
   const run = async () => {
     let failedStops = 0;
@@ -71,8 +74,13 @@ export function createLedPreview(
           }
 
           if (target === null) {
+            // The keyboard may still show the layer, so let a later stop try again
+            shown = undefined;
             failedStops++;
-            shown = failedStops < STOP_ATTEMPTS ? undefined : null;
+            if (failedStops >= STOP_ATTEMPTS && wanted === null) {
+              return;
+            }
+
             continue;
           }
 
@@ -95,12 +103,23 @@ export function createLedPreview(
     }
   };
 
-  return {
-    show: update,
+  const stop = async () => {
+    update(null);
+    await running;
+  };
 
-    stop: async () => {
-      update(null);
-      await running;
+  return {
+    show: (layerId) => {
+      if (!hasLeft) {
+        update(layerId);
+      }
+    },
+
+    stop,
+
+    leave: async () => {
+      hasLeft = true;
+      await stop();
     },
 
     ended: () => {
