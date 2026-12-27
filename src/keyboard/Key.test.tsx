@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { HexColor } from "../misc/color";
 import { Key } from "./Key";
@@ -30,7 +30,7 @@ describe("the colour of a key", () => {
         key.classList.contains("border-dashed"),
         key.classList.contains("bg-base-100"),
       ];
-      key.remove();
+      cleanup();
       return face;
     });
 
