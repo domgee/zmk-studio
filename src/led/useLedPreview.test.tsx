@@ -9,7 +9,7 @@ vi.mock("../rpc/logging", () => ({ call_rpc }));
 import { TransportError } from "../rpc/errors";
 import { createLedPreview, type LedPreview } from "./useLedPreview";
 
-const { LED_PREVIEW_ERR_GENERIC } = LedPreviewResponse;
+const { LED_PREVIEW_ERR_GENERIC, LED_PREVIEW_OK } = LedPreviewResponse;
 
 let keyboard: FakeKeyboard;
 let preview: LedPreview;
@@ -102,6 +102,34 @@ describe("the preview of a layer", () => {
     await preview.leave();
     expect(keyboard.previewLayer).toBeUndefined();
     expect(call_rpc).toHaveBeenCalledTimes(4);
+  });
+
+  it("counts failed ends again after another layer was shown", async () => {
+    preview.show(1);
+    await flush();
+    const answers = [
+      () => {
+        preview.show(0);
+        return LED_PREVIEW_ERR_GENERIC;
+      },
+      () => {
+        preview.stop();
+        return LED_PREVIEW_OK;
+      },
+      () => LED_PREVIEW_ERR_GENERIC,
+      () => LED_PREVIEW_OK,
+    ];
+    call_rpc.mockImplementation(async () => {
+      // Answer later, as a keyboard does
+      await flush();
+      return { settings: { ledPreview: answers.shift()?.() } };
+    });
+
+    await preview.stop();
+
+    expect(
+      call_rpc.mock.calls.map(([, { settings }]) => settings.ledPreview.active)
+    ).toEqual([true, false, true, false, false]);
   });
 
   it("shows nothing anymore once the app leaves", async () => {

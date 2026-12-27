@@ -5,6 +5,7 @@ import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
 import {
   FeatureId,
   ReadSlotsStatus,
+  type Slot,
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import {
@@ -689,30 +690,46 @@ describe("the LED settings", () => {
   });
 
   it.each([
-    ["lacks a layer", () => [{ slot: 0, colors: colors() }]],
+    [
+      "lacks a layer",
+      FeatureId.FEATURE_LED_COLORS,
+      (slots: Slot[]) => slots.slice(0, 1),
+    ],
     [
       "has another number of keys",
-      () => [0, 1].map((slot) => ({ slot, colors: [NONE] })),
+      FeatureId.FEATURE_LED_COLORS,
+      (slots: Slot[]) =>
+        slots.map(({ slot }) => ({
+          slot,
+          ledLayerColors: { colors: Uint8Array.of(NONE) },
+        })),
     ],
-  ])("can be read again when the answer %s", async (_, makeRecords) => {
+    [
+      "has another number of palette colours",
+      FeatureId.FEATURE_LED_PALETTE,
+      () => [{ slot: 0, ledPalette: { rgb: Uint8Array.of(1, 2, 3) } }],
+    ],
+    [
+      "has another number of digit keys",
+      FeatureId.FEATURE_LED_OPTIONS,
+      () => [
+        {
+          slot: 0,
+          ledOptions: { ...defaultLedOptions(), digitPositions: [1] },
+        },
+      ],
+    ],
+  ])("can be read again when the answer %s", async (_, feature, change) => {
     let isBroken = true;
-    call_rpc.mockImplementation((conn, req) =>
-      isBroken &&
-      req.settings?.readSlots?.feature === FeatureId.FEATURE_LED_COLORS
-        ? Promise.resolve({
-            requestId: 0,
-            settings: {
-              readSlots: {
-                status: ReadSlotsStatus.READ_OK,
-                slots: makeRecords().map(({ slot, colors }) => ({
-                  slot,
-                  ledLayerColors: { colors: Uint8Array.from(colors) },
-                })),
-              },
-            },
-          })
-        : keyboard.call(conn, req)
-    );
+    call_rpc.mockImplementation(async (conn, req) => {
+      const resp = await keyboard.call(conn, req);
+      const answer = resp.settings?.readSlots;
+      if (isBroken && answer && req.settings?.readSlots?.feature === feature) {
+        answer.slots = change(answer.slots);
+      }
+
+      return resp;
+    });
     await open();
     expect(keys()).toEqual([]);
 

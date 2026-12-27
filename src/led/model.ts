@@ -36,19 +36,29 @@ export interface LedChange {
   apply: (settings: LedSettings) => LedSettings;
 }
 
+// What the records must fit
+export interface LedSizes {
+  keyCount: number;
+  paletteSize: number;
+}
+
 // Get the settings, or undefined when a record is missing or does not fit the keyboard
 export function toLedSettings(
   colors: Slot[],
   palette: Slot[],
   options: Slot[],
-  keyCount: number
+  { keyCount, paletteSize }: LedSizes
 ): LedSettings | undefined {
   const rgb = palette[0]?.ledPalette?.rgb;
   const ledOptions = options[0]?.ledOptions;
   const hasOtherKeys = colors.some(
     ({ ledLayerColors }) => ledLayerColors?.colors.length !== keyCount
   );
-  if (!rgb || !ledOptions || hasOtherKeys) {
+  if (
+    hasOtherKeys ||
+    rgb?.length !== paletteSize * CHANNELS ||
+    ledOptions?.digitPositions.length !== DIGIT_COUNT
+  ) {
     return undefined;
   }
 

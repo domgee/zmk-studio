@@ -23,6 +23,7 @@ import {
   type LedChange,
   type LedPart,
   type LedSettings,
+  type LedSizes,
   partOf,
   takePart,
   toLedSettings,
@@ -33,7 +34,7 @@ import {
 async function readSettings(
   conn: RpcConnection,
   layerCount: number,
-  keyCount: number
+  sizes: LedSizes
 ) {
   const read = (feature: FeatureId, count: number) =>
     readSlots(() => conn, feature, count, LED_UNREAD_TEXT);
@@ -42,7 +43,7 @@ async function readSettings(
     await read(FeatureId.FEATURE_LED_COLORS, layerCount),
     await read(FeatureId.FEATURE_LED_PALETTE, 1),
     await read(FeatureId.FEATURE_LED_OPTIONS, 1),
-    keyCount
+    sizes
   );
   if (!settings) {
     throw new UserError(LED_UNREAD_TEXT);
@@ -59,13 +60,15 @@ export function useLedSettings(settingsInfo: Info | null | undefined) {
   const isSupported = supportsLed(settingsInfo);
   const limits = settingsInfo?.limits;
   const keyCount = limits?.ledKeyCount ?? 0;
+  const paletteSize = limits?.ledPaletteSize ?? 0;
   const layerCount = slotCountOf(settingsInfo, FeatureId.FEATURE_LED_COLORS);
   const read = useMemo(
     () =>
       isSupported
-        ? (conn: RpcConnection) => readSettings(conn, layerCount, keyCount)
+        ? (conn: RpcConnection) =>
+            readSettings(conn, layerCount, { keyCount, paletteSize })
         : undefined,
-    [isSupported, layerCount, keyCount]
+    [isSupported, layerCount, keyCount, paletteSize]
   );
   const { data, latest, setData, failed, refresh } = useUnlockedData(read);
 

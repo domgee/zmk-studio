@@ -60,6 +60,10 @@ export function createLedPreview(
         const own = ++ticket;
 
         try {
+          if (target !== null) {
+            failedStops = 0;
+          }
+
           await send(conn, target);
           if (own === ticket) {
             shown = target;

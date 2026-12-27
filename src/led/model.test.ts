@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   FeatureId,
   type Limits,
+  type Slot,
   WriteSlotResponse,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { defaultLedOptions, infoWithLed } from "../test/fakeKeyboard";
@@ -51,7 +52,7 @@ describe("the LED settings", () => {
       [{ slot: 4, ledLayerColors }],
       [{ slot: 0, ledPalette }],
       [{ slot: 0, ledOptions: options }],
-      3
+      { keyCount: 3, paletteSize: 2 }
     )!;
 
     expect(read).toEqual({
@@ -72,27 +73,34 @@ describe("the LED settings", () => {
     ]);
   });
 
-  it("are missing without a palette or options", () => {
-    const palette = [{ slot: 0, ledPalette: { rgb: Uint8Array.of(0, 0, 0) } }];
+  const ledLayerColors = { colors: Uint8Array.of(1, 255, 2) };
+  const ledPalette = { rgb: Uint8Array.of(0, 0, 0, 255, 96, 0) };
+  const digitPositions = options.digitPositions.slice(1);
+  const complete = {
+    colors: [{ slot: 4, ledLayerColors }] as Slot[],
+    palette: [{ slot: 0, ledPalette }] as Slot[],
+    options: [{ slot: 0, ledOptions: options }] as Slot[],
+    keyCount: 3,
+    paletteSize: 2,
+  };
 
-    expect(
-      toLedSettings([], [], [{ slot: 0, ledOptions: options }], 3)
-    ).toBeUndefined();
-    expect(toLedSettings([], palette, [], 3)).toBeUndefined();
-  });
+  it.each([
+    ["without a palette", { palette: [] }],
+    ["without options", { options: [] }],
+    ["with a layer that has too many keys", { keyCount: 2 }],
+    ["with a layer that has too few keys", { keyCount: 4 }],
+    ["with too many palette colours", { paletteSize: 1 }],
+    ["with too few palette colours", { paletteSize: 3 }],
+    [
+      "with nine digit keys",
+      { options: [{ slot: 0, ledOptions: { ...options, digitPositions } }] },
+    ],
+  ])("are missing %s", (_, changes) => {
+    const read = (records: typeof complete) =>
+      toLedSettings(records.colors, records.palette, records.options, records);
 
-  it.each([2, 4])("are missing with a layer of 3 keys for %i keys", (count) => {
-    const ledLayerColors = { colors: Uint8Array.of(1, 255, 2) };
-    const ledPalette = { rgb: Uint8Array.of(0, 0, 0) };
-
-    expect(
-      toLedSettings(
-        [{ slot: 4, ledLayerColors }],
-        [{ slot: 0, ledPalette }],
-        [{ slot: 0, ledOptions: options }],
-        count
-      )
-    ).toBeUndefined();
+    expect(read(complete)).toBeDefined();
+    expect(read({ ...complete, ...changes })).toBeUndefined();
   });
 
   it("take over one part and keep the rest", () => {
