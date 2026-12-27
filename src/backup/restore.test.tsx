@@ -12,8 +12,12 @@ import {
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import {
+  defaultLedOptions,
+  DUAL_FUNCTION_BEHAVIORS,
   FakeKeyboard,
   infoWithBackup,
+  infoWithLed,
+  LED_KEY_COUNT,
   PLAIN,
   UNLOCK,
 } from "../test/fakeKeyboard";
@@ -436,6 +440,55 @@ describe("a restore", () => {
     expect(headerButton("Save").disabled).toBe(true);
     expect(headerButton("Undo").disabled).toBe(true);
     expect(isShown("Renamed")).toBe(false);
+  });
+
+  describe("on a keyboard with LED colours", () => {
+    const painted = Array.from({ length: LED_KEY_COUNT }, (_, i) => i);
+    const options = { ...defaultLedOptions(), timeoutS: 90 };
+
+    beforeEach(() => {
+      const { halves } = keyboard.info!;
+      keyboard = new FakeKeyboard(LED_KEY_COUNT);
+      keyboard.info = { ...infoWithLed(), halves };
+      keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+      keyboard.stored[0].bindings[1].behaviorId = UNLOCK;
+      mocks.create_rpc_connection.mockReturnValue(keyboard.conn);
+      mocks.call_rpc.mockImplementation(keyboard.call);
+    });
+
+    it("brings back the colours, the palette and the options", async () => {
+      keyboard.ledColors.set(1, painted);
+      keyboard.ledPalette[0] = 200;
+      keyboard.ledOptions = options;
+      openFile(await makeFile());
+
+      keyboard.ledColors.clear();
+      keyboard.ledPalette[0] = 100;
+      keyboard.ledOptions = defaultLedOptions();
+      await openApp();
+      await choose("Restore from backup…");
+      expect(dialog().textContent).not.toContain("no LED settings");
+      await answer("Restore");
+
+      expect(keyboard.ledColors.get(1)).toEqual(painted);
+      expect(keyboard.ledPalette[0]).toBe(200);
+      expect(keyboard.ledOptions).toEqual(options);
+    });
+
+    it("tells that an older backup resets them", async () => {
+      const { info } = keyboard;
+      keyboard.info = { ...infoWithBackup(), halves: info!.halves };
+      openFile(await makeFile());
+      keyboard.info = info;
+      keyboard.ledColors.set(1, painted);
+      await openApp();
+
+      await choose("Restore from backup…");
+      expect(dialog().textContent).toContain("This backup has no LED settings.");
+      await answer("Restore");
+
+      expect(keyboard.ledColors.size).toBe(0);
+    });
   });
 
   it("sends the records in parts, then the order", async () => {

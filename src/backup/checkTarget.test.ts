@@ -4,7 +4,11 @@ import {
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { UserError } from "../rpc/errors";
-import { infoWithBackup, infoWithDualFunction } from "../test/fakeKeyboard";
+import {
+  infoWithBackup,
+  infoWithDualFunction,
+  infoWithLed,
+} from "../test/fakeKeyboard";
 import { checkTarget, type RestoreTarget } from "./checkTarget";
 import type { Backup } from "./format";
 import { restoreQuestionText } from "./texts";
@@ -192,6 +196,11 @@ describe("checkTarget", () => {
       "The backup is incomplete.",
     ],
     [
+      "LED settings that the backup does not have",
+      () => (target.info = infoWithLed()),
+      "This backup has no LED settings. The LED colours, the palette, the turn-off time and the battery key settings return to their defaults.",
+    ],
+    [
       "behaviors the firmware lacks",
       () => backup.behaviors.set(8, "Macro").set(9, "Mod-Tap"),
       "These behaviours are not in this firmware, and their keys will do nothing: Macro, Mod-Tap.",
@@ -200,6 +209,38 @@ describe("checkTarget", () => {
     prepare();
 
     expect(checkTarget(backup, target).warnings).toEqual([text]);
+  });
+
+  describe("a backup with LED settings", () => {
+    beforeEach(() => {
+      backup.features.push(
+        ...infoWithLed()
+          .features.slice(2)
+          .map((feature) => ({ ...feature, records: new Map() }))
+      );
+    });
+
+    it("needs no remark on a keyboard with LED colours", () => {
+      target.info = infoWithLed();
+
+      expect(checkTarget(backup, target).warnings).toEqual([]);
+    });
+
+    it("is refused by a firmware without them", () => {
+      target.info = infoWithDualFunction();
+
+      expect(() => checkTarget(backup, target)).toThrow(
+        new UserError(
+          "This backup needs newer firmware (the LED colours). Update the firmware first."
+        )
+      );
+    });
+
+    it("says that it replaces them", () => {
+      expect(restoreQuestionText(backup)).toContain(
+        "It replaces all layers, layer names, combos, dual-function options and LED settings on the keyboard"
+      );
+    });
   });
 
   it("asks with what the backup holds", () => {

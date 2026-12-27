@@ -1,5 +1,6 @@
 {
     "Key Press": {"short": ""},
+    "Battery Percentage": {"short": "Battery"},
     "Bootloader": {"short": "Bootloadr"},
     "Dual-function": {"short": "Dual"},
     "External Power": {"short": "Ext Pwr"},

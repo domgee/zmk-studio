@@ -4,6 +4,7 @@ import {
   RestoreStatus,
   StorageState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { LED_FEATURES } from "../device/featureDetect";
 import { errorText, storageAdvice, storageProblem } from "../rpc/errors";
 import type { SavedBackup } from "./saveBackup";
 import type { Backup } from "./format";
@@ -45,6 +46,9 @@ const FEATURE_NAMES: Partial<Record<number, string>> = {
   [FeatureId.FEATURE_KEY_ACTIONS]: "the dual-function keys",
   [FeatureId.FEATURE_HOLD_TAP_GLOBAL]: "the dual-function options",
   [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: "the timing of key positions",
+  [FeatureId.FEATURE_LED_COLORS]: "the LED colours",
+  [FeatureId.FEATURE_LED_PALETTE]: "the LED palette",
+  [FeatureId.FEATURE_LED_OPTIONS]: "the LED options",
 };
 
 // The user never sees the slot numbers of these
@@ -52,6 +56,7 @@ const SLOTLESS_FEATURES: number[] = [
   FeatureId.FEATURE_KEY_ACTIONS,
   FeatureId.FEATURE_HOLD_TAP_GLOBAL,
   FeatureId.FEATURE_HOLD_TAP_POSITIONS,
+  ...LED_FEATURES,
 ];
 
 // A backup of a newer app can hold features that this app does not know
@@ -93,6 +98,13 @@ export const wrongBoardText = (board: string) =>
 export const needsNewerFirmwareText = (what: string) =>
   `This backup needs newer firmware (${what}). Update the firmware first.`;
 
+export const NO_LED_SETTINGS_TEXT =
+  "This backup has no LED settings. The LED colours, the palette, the turn-off time and the battery key settings return to their defaults.";
+
+// Tell whether a backup or a firmware has a part of the LED settings
+export const hasLedSettings = (features: { id: number }[]) =>
+  features.some(({ id }) => (LED_FEATURES as number[]).includes(id));
+
 // Get why the storage of the keyboard does not allow a restore, or undefined when it does
 export function restoreBlockedText(info: Info): string | undefined {
   if (info.storageState !== StorageState.STORAGE_READY) {
@@ -104,14 +116,18 @@ export function restoreBlockedText(info: Info): string | undefined {
 
 export function restoreQuestionText({
   createdAt,
+  features,
   keyboard,
   layerOrder,
   summary,
 }: Backup): string {
   const { day, time } = localTime(createdAt);
   const content = `${count(layerOrder.length, "layer")}, ${count(summary.combos, "combo")}`;
+  const settings = hasLedSettings(features)
+    ? "combos, dual-function options and LED settings"
+    : "combos and dual-function options";
 
-  return `Backup of ${keyboard.name} from ${day} ${time.slice(0, 2).join(":")}: ${content}. It replaces all layers, layer names, combos and dual-function options on the keyboard and is saved at once. This cannot be undone.`;
+  return `Backup of ${keyboard.name} from ${day} ${time.slice(0, 2).join(":")}: ${content}. It replaces all layers, layer names, ${settings} on the keyboard and is saved at once. This cannot be undone.`;
 }
 
 const STATUS_TEXTS: Partial<Record<RestoreStatus, string>> = {

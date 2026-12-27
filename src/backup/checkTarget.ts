@@ -7,7 +7,9 @@ import { call_rpc } from "../rpc/logging";
 import type { Backup } from "./format";
 import {
   featureName,
+  hasLedSettings,
   needsNewerFirmwareText,
+  NO_LED_SETTINGS_TEXT,
   RESTORE_NEEDS_FIRMWARE_TEXT,
   restoreBlockedText,
   wrongBoardText,
@@ -110,6 +112,10 @@ export function checkTarget(
 
   if (!backup.complete) {
     warnings.push("The backup is incomplete.");
+  }
+
+  if (hasLedSettings(info.features) && !hasLedSettings(backup.features)) {
+    warnings.push(NO_LED_SETTINGS_TEXT);
   }
 
   const unknownBehaviors = [...backup.behaviors]
