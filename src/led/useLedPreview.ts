@@ -1,7 +1,11 @@
 import { useContext, useEffect, useMemo } from "react";
 import type { RpcConnection } from "@zmkfirmware/zmk-studio-ts-client";
 import { LockState } from "@zmkfirmware/zmk-studio-ts-client/core";
-import { LedPreviewResponse } from "@zmkfirmware/zmk-studio-ts-client/settings";
+import {
+  type Info,
+  LedPreviewResponse,
+} from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { supportsLed } from "../device/featureDetect";
 import { useNotices } from "../misc/Notices";
 import { ConnectionContext } from "../rpc/ConnectionContext";
 import { isConnectionGone, UserError } from "../rpc/errors";
@@ -11,6 +15,8 @@ import { call_rpc } from "../rpc/logging";
 const STOP_ATTEMPTS = 2;
 
 export interface LedPreview {
+  // End what an earlier app can have left on the LEDs. Only the first call does something, and not when a layer is shown already
+  endEarlier: () => void;
   // Show a layer on the LEDs in place of the one before it
   show: (layerId: number) => void;
   // End the preview and wait until the keyboard has answered. Without a preview nothing is sent
@@ -50,6 +56,7 @@ export function createLedPreview(
   let ticket = 0;
   let running: Promise<void> | undefined;
   let hasLeft = false;
+  let hasEndedEarlier = false;
 
   const run = async () => {
     let failedStops = 0;
@@ -113,6 +120,18 @@ export function createLedPreview(
   };
 
   return {
+    endEarlier: () => {
+      if (hasEndedEarlier) {
+        return;
+      }
+
+      hasEndedEarlier = true;
+      if (!running && shown === null) {
+        shown = undefined;
+        update(null);
+      }
+    },
+
     show: (layerId) => {
       if (!hasLeft) {
         update(layerId);
@@ -143,7 +162,9 @@ export function createLedPreview(
 }
 
 // Hold the preview of the connected keyboard, so leaving the connection can end it too
-export function useLedPreview(): LedPreview | undefined {
+export function useLedPreview(
+  settingsInfo: Info | null | undefined
+): LedPreview | undefined {
   const connection = useContext(ConnectionContext);
   const lockState = useContext(LockStateContext);
   const { report } = useNotices();
@@ -162,6 +183,17 @@ export function useLedPreview(): LedPreview | undefined {
       ledPreview?.ended();
     }
   }, [ledPreview, lockState]);
+
+  // Do this in the app, since the keyboard cannot see over USB that another app has connected
+  const isSupported = supportsLed(settingsInfo);
+  useEffect(() => {
+    if (
+      isSupported &&
+      lockState === LockState.ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED
+    ) {
+      ledPreview?.endEarlier();
+    }
+  }, [isSupported, ledPreview, lockState]);
 
   return ledPreview;
 }

@@ -330,7 +330,7 @@ export function useDeviceData() {
   );
   const options = useHoldTapOptions(info.settingsInfo);
   const led = useLedSettings(info.settingsInfo);
-  const ledPreview = useLedPreview();
+  const ledPreview = useLedPreview(info.settingsInfo);
   const unsaved = useUnsaved(info.settingsInfo);
   const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
 

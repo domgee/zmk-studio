@@ -49,6 +49,46 @@ describe("the preview of a layer", () => {
     expect(keyboard.previews()).toEqual([]);
   });
 
+  it("ends once what an earlier app left", async () => {
+    keyboard.previewLayer = 1;
+
+    preview.endEarlier();
+    preview.endEarlier();
+    await flush();
+    preview.endEarlier();
+    await flush();
+
+    expect(keyboard.previewLayer).toBeUndefined();
+    expect(keyboard.previews()).toEqual([undefined]);
+  });
+
+  it("takes the place of what an earlier app left", async () => {
+    keyboard.previewLayer = 1;
+
+    preview.show(0);
+    preview.endEarlier();
+    await flush();
+    preview.endEarlier();
+    await flush();
+
+    expect(keyboard.previews()).toEqual([0]);
+  });
+
+  it("waits for the end of what an earlier app left", async () => {
+    keyboard.previewLayer = 1;
+    const answer = holdPreviews();
+
+    preview.endEarlier();
+    preview.show(0);
+    await flush();
+    expect(call_rpc).toHaveBeenCalledTimes(1);
+    answer();
+    await flush();
+
+    expect(keyboard.previews()).toEqual([undefined, 0]);
+    expect(keyboard.previewLayer).toBe(0);
+  });
+
   it("sends one request at a time, and only the last of quick changes", async () => {
     const answer = holdPreviews();
     preview.show(0);

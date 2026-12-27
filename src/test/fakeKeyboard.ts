@@ -415,7 +415,7 @@ export class FakeKeyboard {
   // Red, green and blue of each colour
   ledPalette = defaultPalette();
   ledOptions = defaultLedOptions();
-  // The layer the LEDs show for the app, which a lock ends
+  // The layer the LEDs show for the app, which a lock ends. Set it before the app connects for one that an earlier app left
   previewLayer: number | undefined;
   previewStatus: LedPreviewResponse | undefined;
   // Outputs, taps and holds this firmware lacks, remembered per place since they were loaded

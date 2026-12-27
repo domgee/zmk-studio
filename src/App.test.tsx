@@ -5,6 +5,7 @@ import { SaveChangesErrorCode } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import {
   FeatureId,
   Info,
+  LedPreviewResponse,
   StorageState,
   UsbState,
 } from "@zmkfirmware/zmk-studio-ts-client/settings";
@@ -724,6 +725,77 @@ describe("App", () => {
       expect(undoButton().disabled).toBe(true);
       await makeSlotKey(2);
       expect([keyAt(1), keyAt(2)]).toEqual([slotBinding(1), slotBinding(0)]);
+    });
+  });
+
+  describe("ends the preview that an earlier app left on the LEDs", () => {
+    const useKeyboard = (info: Info) => {
+      keyboard = new FakeKeyboard(LED_KEY_COUNT);
+      keyboard.info = info;
+      keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+      keyboard.previewLayer = 1;
+      mocks.create_rpc_connection.mockReturnValue(keyboard.conn);
+      mocks.call_rpc.mockImplementation(keyboard.call);
+    };
+    const connect = () => click("Port");
+    const openAndConnect = async () => {
+      await step(() => render(<App />));
+      await connect();
+    };
+    const notices = () => screen.queryAllByRole("button", { name: "Dismiss" });
+
+    it("once after it connects", async () => {
+      useKeyboard(infoWithLed());
+      await openAndConnect();
+      expect(keyboard.previewLayer).toBeUndefined();
+
+      await step(() => keyboard.setLocked(true));
+      await step(() => keyboard.setLocked(false));
+      expect(keyboard.previews()).toEqual([undefined]);
+    });
+
+    it("once the keyboard is unlocked", async () => {
+      useKeyboard(infoWithLed());
+      keyboard.locked = true;
+      await openAndConnect();
+      expect(keyboard.previews()).toEqual([]);
+
+      await step(() => keyboard.setLocked(false));
+
+      expect(keyboard.previews()).toEqual([undefined]);
+      expect(keyboard.previewLayer).toBeUndefined();
+    });
+
+    it("before it shows a layer in the section that is opened right away", async () => {
+      useKeyboard(infoWithLed());
+      const answer = keyboard.delay((r) => !!r.settings?.ledPreview);
+      await openAndConnect();
+      await click("LEDs");
+      expect(keyboard.previews()).toEqual([]);
+
+      await step(answer);
+
+      expect(keyboard.previews()).toEqual([undefined, 0]);
+      expect(keyboard.previewLayer).toBe(0);
+    });
+
+    it("without a word when it fails", async () => {
+      useKeyboard(infoWithLed());
+      keyboard.previewStatus = LedPreviewResponse.LED_PREVIEW_ERR_GENERIC;
+
+      await openAndConnect();
+
+      expect(keyboard.previewLayer).toBeUndefined();
+      expect(notices()).toEqual([]);
+    });
+
+    it("but asks nothing of a firmware without LED settings", async () => {
+      useKeyboard(infoWithDualFunction());
+
+      await openAndConnect();
+
+      expect(screen.queryByRole("tab", { name: "LEDs" })).toBeNull();
+      expect(keyboard.previews()).toEqual([]);
     });
   });
 
