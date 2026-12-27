@@ -21,6 +21,8 @@ import {
   infoWithBackup,
   infoWithCombos,
   infoWithDualFunction,
+  infoWithLed,
+  LED_KEY_COUNT,
   PLAIN,
   UNLOCK,
 } from "./test/fakeKeyboard";
@@ -722,6 +724,94 @@ describe("App", () => {
       expect(undoButton().disabled).toBe(true);
       await makeSlotKey(2);
       expect([keyAt(1), keyAt(2)]).toEqual([slotBinding(1), slotBinding(0)]);
+    });
+  });
+
+  describe("shows the layer that is edited on the LEDs", () => {
+    const openLeds = async () => {
+      keyboard = new FakeKeyboard(LED_KEY_COUNT);
+      keyboard.info = infoWithLed();
+      keyboard.behaviors.push(...DUAL_FUNCTION_BEHAVIORS);
+      mocks.create_rpc_connection.mockReturnValue(keyboard.conn);
+      mocks.call_rpc.mockImplementation(keyboard.call);
+      await openApp();
+      await click("LEDs");
+    };
+    const quit = () => step(() => mocks.events["quit-requested"]({}));
+
+    it("until another section is opened", async () => {
+      await openLeds();
+      expect(keyboard.previewLayer).toBe(0);
+      await click("L1");
+      expect(keyboard.previewLayer).toBe(1);
+
+      await click("Keys");
+
+      expect(keyboard.previews()).toEqual([0, 1, undefined]);
+    });
+
+    it("again after an unlock and after a discard", async () => {
+      await openLeds();
+      await step(() => keyboard.setLocked(true));
+      expect(keyboard.previewLayer).toBeUndefined();
+      await step(() => keyboard.setLocked(false));
+      expect(keyboard.previews()).toEqual([0, 0]);
+
+      keyboard.requests.length = 0;
+      await click("Fill layer");
+      await step(() =>
+        fireEvent.click(screen.getByLabelText("Discard").closest("button")!)
+      );
+
+      expect(keyboard.previews()).toEqual([0]);
+      expect(keyboard.previewLayer).toBe(0);
+    });
+
+    it("until the app disconnects", async () => {
+      await openLeds();
+      await openMenu();
+      await step(() =>
+        fireEvent.click(screen.getByRole("menuitem", { name: "Disconnect" }))
+      );
+
+      expect(keyboard.previews()).toEqual([0, undefined]);
+      expect(screen.queryByRole("tab", { name: "LEDs" })).toBeNull();
+    });
+
+    it("until the app quits", async () => {
+      await openLeds();
+      await quit();
+
+      expect(keyboard.previews()).toEqual([0, undefined]);
+      expect(mocks.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it("and takes a colour that is still edited over before the check on quit", async () => {
+      await openLeds();
+      await step(() =>
+        fireEvent.change(screen.getByLabelText("Change this colour"), {
+          target: { value: "#010203" },
+        })
+      );
+      expect(keyboard.slotEdits()).toEqual([]);
+
+      await quit();
+
+      expect(keyboard.ledPalette.slice(3, 6)).toEqual([1, 2, 3]);
+      expect(dialogIsOpen()).toBe(true);
+    });
+
+    it("and quits also when the keyboard does not answer", async () => {
+      await openLeds();
+      keyboard.delay((r) => r.settings?.ledPreview?.active === false);
+
+      await quit();
+      expect(mocks.destroy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 550));
+      });
+      expect(mocks.destroy).toHaveBeenCalledTimes(1);
     });
   });
 
