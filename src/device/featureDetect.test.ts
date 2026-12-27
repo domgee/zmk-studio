@@ -14,7 +14,8 @@ import {
 const call_rpc = vi.hoisted(() => vi.fn());
 vi.mock("../rpc/logging", () => ({ call_rpc }));
 
-import { hasFeature, readSettingsInfo } from "./featureDetect";
+import { infoWithDualFunction, infoWithLed } from "../test/fakeKeyboard";
+import { hasFeature, readSettingsInfo, supportsLed } from "./featureDetect";
 
 const conn = {} as RpcConnection;
 
@@ -58,5 +59,21 @@ describe("readSettingsInfo", () => {
     call_rpc.mockRejectedValue(timeout);
 
     await expect(readSettingsInfo(conn)).rejects.toBe(timeout);
+  });
+});
+
+describe("supportsLed", () => {
+  it("needs the colours, the palette and the options in a known format", () => {
+    expect(supportsLed(infoWithLed())).toBe(true);
+    expect(supportsLed(infoWithDualFunction())).toBe(false);
+    expect(supportsLed(null)).toBe(false);
+
+    const newer = infoWithLed();
+    newer.features.at(-1)!.formatVersion = 2;
+    expect(supportsLed(newer)).toBe(false);
+
+    const partial = infoWithLed();
+    partial.features.pop();
+    expect(supportsLed(partial)).toBe(false);
   });
 });

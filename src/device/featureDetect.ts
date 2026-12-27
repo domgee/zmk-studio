@@ -43,21 +43,41 @@ export function hasFeature(
   return !!info?.features.some((f) => f.id === id);
 }
 
+// Tell whether the firmware has every feature in the format this app knows
+const supportsAll = (
+  info: Info | null | undefined,
+  ids: FeatureId[],
+  formatVersion: number
+) =>
+  ids.every((id) =>
+    info?.features.some((f) => f.id === id && f.formatVersion === formatVersion)
+  );
+
 const DUAL_FUNCTION_FORMAT = 1;
+const LED_FORMAT = 1;
 
 // Tell whether the firmware has dual-function keys and their options in the format this app knows
 export const supportsDualFunction = (
   info: Info | null | undefined
 ): info is Info =>
-  [
-    FeatureId.FEATURE_KEY_ACTIONS,
-    FeatureId.FEATURE_HOLD_TAP_GLOBAL,
-    FeatureId.FEATURE_HOLD_TAP_POSITIONS,
-  ].every((id) =>
-    info?.features.some(
-      (f) => f.id === id && f.formatVersion === DUAL_FUNCTION_FORMAT
-    )
+  supportsAll(
+    info,
+    [
+      FeatureId.FEATURE_KEY_ACTIONS,
+      FeatureId.FEATURE_HOLD_TAP_GLOBAL,
+      FeatureId.FEATURE_HOLD_TAP_POSITIONS,
+    ],
+    DUAL_FUNCTION_FORMAT
   );
+
+export const LED_FEATURES = [
+  FeatureId.FEATURE_LED_COLORS,
+  FeatureId.FEATURE_LED_PALETTE,
+  FeatureId.FEATURE_LED_OPTIONS,
+];
+
+export const supportsLed = (info: Info | null | undefined): info is Info =>
+  supportsAll(info, LED_FEATURES, LED_FORMAT);
 
 export const slotCountOf = (
   info: Info | null | undefined,

@@ -61,6 +61,7 @@ export default function Keyboard() {
     selectedLayerIndex,
     setSelectedLayerIndex,
     refreshCombos,
+    refreshLedSettings,
     dualFunctions,
     placeOutput,
     pendingOutputs,
@@ -292,8 +293,8 @@ export default function Keyboard() {
       throw new UserError("The keyboard could not add a layer.");
     }
 
-    // The keyboard takes a reused layer id out of the combos that had it, so none of them can be edited until they are read
-    const combosRead = refreshCombos();
+    // The keyboard takes a reused layer id out of the combos that had it and clears its colours, so none of them can be edited until they are read
+    const slotsRead = Promise.all([refreshCombos(), refreshLedSettings()]);
 
     const { index, layer } = added;
     editKeymap((draft) => {
@@ -302,9 +303,15 @@ export default function Keyboard() {
     });
     setSelectedLayerIndex(index);
 
-    await combosRead;
+    await slotsRead;
     return { index, layerId: layer.id };
-  }, [callKeymap, editKeymap, refreshCombos, setSelectedLayerIndex]);
+  }, [
+    callKeymap,
+    editKeymap,
+    refreshCombos,
+    refreshLedSettings,
+    setSelectedLayerIndex,
+  ]);
 
   // Remove a layer and get the index it had
   const doRemoveLayer = useCallback(
@@ -341,8 +348,11 @@ export default function Keyboard() {
         draft.availableLayers--;
       });
       setSelectedLayerIndex(atIndex);
+
+      // The app read no colours for the layer while it was removed
+      await refreshLedSettings();
     },
-    [callKeymap, editKeymap, setSelectedLayerIndex]
+    [callKeymap, editKeymap, refreshLedSettings, setSelectedLayerIndex]
   );
 
   const addLayer = useCallback(() => {
