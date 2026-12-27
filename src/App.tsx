@@ -34,6 +34,7 @@ import { RestoreDialog } from "./backup/RestoreDialog";
 import { useBackup } from "./backup/useBackup";
 import { CombosSection } from "./combos/CombosSection";
 import { TimingSection } from "./dualFunction/TimingSection";
+import { LedSection } from "./led/LedSection";
 import Keyboard from "./keyboard/Keyboard";
 import { DeviceProvider, useDevice } from "./device/DeviceContext";
 import { SectionTabs, type Section } from "./SectionTabs";
@@ -124,6 +125,8 @@ async function listen_for_notifications(
 
 // Allow for a slow Bluetooth link, but do not leave the user waiting for a keyboard that sends its answers elsewhere
 const FIRST_ANSWER_TIMEOUT_MS = 3000;
+
+const END_PREVIEW_LIMIT_MS = 500;
 
 function useKeyboardConnection() {
   const { notify } = useNotices();
@@ -296,8 +299,14 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
   const { reset, idle, hold, isHeld } = undoRedo;
   const { notify, report } = useNotices();
   const lockState = useContext(LockStateContext);
-  const { settingsInfo, refreshInfo, unsaved, getUnsaved, markSaved } =
-    useDevice();
+  const {
+    settingsInfo,
+    refreshInfo,
+    unsaved,
+    getUnsaved,
+    markSaved,
+    ledPreview,
+  } = useDevice();
   const [section, setSection] = useState<Section>("keys");
   const [restartHalfId, setRestartHalfId] = useState<number | undefined>(
     undefined
@@ -501,6 +510,13 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
     }
   };
 
+  // Give the LEDs back before the connection ends, unless the keyboard does not answer
+  const endPreview = () =>
+    Promise.race([
+      ledPreview?.stop(),
+      new Promise((resolve) => setTimeout(resolve, END_PREVIEW_LIMIT_MS)),
+    ]);
+
   const proceed = async (action: GuardAction) => {
     switch (action.kind) {
       case "close":
@@ -508,10 +524,12 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
         dropResults();
         // Keep a firmware copy from starting while the window closes
         update.leave();
+        await endPreview();
         await getCurrentWindow().destroy();
         break;
       case "disconnect":
         dropResults();
+        await endPreview();
         disconnect();
         break;
       case "restart":
@@ -637,6 +655,7 @@ function Workspace({ connection, undoRedo }: WorkspaceProps) {
           {section === "keys" && <Keyboard />}
           {section === "combos" && <CombosSection />}
           {section === "dualFunction" && <TimingSection />}
+          {section === "leds" && <LedSection />}
         </div>
         <AppFooter
           noSettingsService={settingsInfo === null}

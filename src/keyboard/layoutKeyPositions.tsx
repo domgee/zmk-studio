@@ -4,7 +4,11 @@ import type {
   Layer,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import { KEY_PRESS_ID } from "../behaviors/behaviorIds";
-import { actionLabel, DUAL_FUNCTION_NAME } from "../behaviors/bindingLabel";
+import {
+  actionLabel,
+  bindingLabel,
+  DUAL_FUNCTION_NAME,
+} from "../behaviors/bindingLabel";
 import type { BehaviorMap } from "../device/useDeviceData";
 import {
   type DualFunctionKeys,
@@ -96,3 +100,25 @@ export const renderLayerKey =
       children: <HidUsageLabel hid_usage={binding.param1} />,
     };
   };
+
+// Label every key like renderLayerKey, and name the ones it leaves without a name for a screen reader
+export function renderNamedLayerKey(
+  layer: Layer,
+  behaviors: BehaviorMap,
+  layers: NamedLayer[],
+  dualFunctions: DualFunctionKeys | undefined
+) {
+  const render = renderLayerKey(layer, behaviors, layers, dualFunctions);
+
+  return (index: number) => {
+    const binding = layer.bindings[index];
+    const name = `Key ${index + 1}`;
+    return {
+      label: binding
+        ? `${name}, ${bindingLabel(binding, behaviors, layers, dualFunctions)}`
+        : name,
+      // A dual-function key has a label of its own
+      ...render(index),
+    };
+  };
+}

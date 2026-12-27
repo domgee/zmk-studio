@@ -4,12 +4,11 @@ import type {
   PhysicalLayout,
 } from "@zmkfirmware/zmk-studio-ts-client/keymap";
 import type { Limits } from "@zmkfirmware/zmk-studio-ts-client/settings";
-import { bindingLabel } from "../behaviors/bindingLabel";
 import { useDevice } from "../device/DeviceContext";
 import type { BehaviorMap } from "../device/useDeviceData";
 import type { DualFunctionKeys } from "../dualFunction/model";
 import { KeyPositionPicker } from "../keyboard/KeyPositionPicker";
-import { renderLayerKey } from "../keyboard/layoutKeyPositions";
+import { renderNamedLayerKey } from "../keyboard/layoutKeyPositions";
 import { namedLayers, type NamedLayer } from "../keyboard/namedLayers";
 import { ComboEditor } from "./ComboEditor";
 import { ComboList } from "./ComboList";
@@ -121,26 +120,10 @@ const Combos = ({
     remove,
   } = editor;
 
-  const renderKey = useMemo(() => {
-    const render = renderLayerKey(
-      layerInView,
-      behaviors,
-      layers,
-      dualFunctions
-    );
-
-    return (index: number) => {
-      const binding = layerInView.bindings[index];
-      const name = `Key ${index + 1}`;
-      return {
-        label: binding
-          ? `${name}, ${bindingLabel(binding, behaviors, layers, dualFunctions)}`
-          : name,
-        // A dual-function key has a label of its own
-        ...render(index),
-      };
-    };
-  }, [layerInView, behaviors, layers, dualFunctions]);
+  const renderKey = useMemo(
+    () => renderNamedLayerKey(layerInView, behaviors, layers, dualFunctions),
+    [layerInView, behaviors, layers, dualFunctions]
+  );
 
   return (
     <div className="grid grid-cols-[14rem_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-base-300 min-w-0 min-h-0">

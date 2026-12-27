@@ -21,6 +21,7 @@ import { useCombos } from "../combos/useCombos";
 import type { KeyOutput } from "../dualFunction/model";
 import { useHoldTapOptions } from "../dualFunction/useHoldTapOptions";
 import { useKeyActions } from "../dualFunction/useKeyActions";
+import { useLedPreview } from "../led/useLedPreview";
 import { useLedSettings } from "../led/useLedSettings";
 import { useNotices } from "../misc/Notices";
 import { ConnectionContext } from "../rpc/ConnectionContext";
@@ -329,6 +330,7 @@ export function useDeviceData() {
   );
   const options = useHoldTapOptions(info.settingsInfo);
   const led = useLedSettings(info.settingsInfo);
+  const ledPreview = useLedPreview();
   const unsaved = useUnsaved(info.settingsInfo);
   const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
 
@@ -354,6 +356,7 @@ export function useDeviceData() {
     combosFailed,
     ...options,
     ...led,
+    ledPreview,
     ...unsaved,
     selectedLayerIndex,
     setSelectedLayerIndex,

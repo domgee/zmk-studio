@@ -14,6 +14,7 @@ if (typeof window !== "undefined") {
   vi.stubGlobal("CSS", {
     escape: (s: string) => s.replace(/[^\w-]/g, "\\$&"),
   });
+  window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
   window.ResizeObserver = class {
     observe = vi.fn();
     unobserve = vi.fn();

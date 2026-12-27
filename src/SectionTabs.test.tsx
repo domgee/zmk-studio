@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import {
-  FeatureId,
-  Info,
-} from "@zmkfirmware/zmk-studio-ts-client/settings";
+import { FeatureId, Info } from "@zmkfirmware/zmk-studio-ts-client/settings";
 import { SectionTabs } from "./SectionTabs";
-import { infoWithDualFunction } from "./test/fakeKeyboard";
+import { infoWithDualFunction, infoWithLed } from "./test/fakeKeyboard";
 
 const withCombos = Info.fromPartial({
   features: [
@@ -59,6 +56,24 @@ describe("SectionTabs", () => {
       />
     );
     expect(labels()).toEqual(["Keys", "Combos"]);
+  });
+
+  it("lists the LEDs when the keyboard has them in a known format", () => {
+    const info = infoWithLed();
+    const { rerender } = render(
+      <SectionTabs settingsInfo={info} selected="keys" onSelected={() => {}} />
+    );
+    expect(labels()).toEqual(["Keys", "Combos", "Dual-function keys", "LEDs"]);
+
+    info.features.at(-1)!.formatVersion = 2;
+    rerender(
+      <SectionTabs
+        settingsInfo={{ ...info }}
+        selected="keys"
+        onSelected={() => {}}
+      />
+    );
+    expect(labels()).toEqual(["Keys", "Combos", "Dual-function keys"]);
   });
 
   it("selects a section and leaves one the keyboard lacks", () => {
