@@ -484,7 +484,9 @@ describe("a restore", () => {
       await openApp();
 
       await choose("Restore from backup…");
-      expect(dialog().textContent).toContain("This backup has no LED settings.");
+      expect(dialog().textContent).toContain(
+        "This backup has no LED settings."
+      );
       await answer("Restore");
 
       expect(keyboard.ledColors.size).toBe(0);
