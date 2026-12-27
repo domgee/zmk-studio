@@ -91,7 +91,7 @@ export function errorText(e: unknown): string | undefined {
 
 export function noFirstAnswerText(isWireless: boolean): string {
   return isWireless
-    ? "The keyboard did not answer."
+    ? "The keyboard did not answer. If it is connected by USB, choose the USB device or switch the output to Bluetooth."
     : "The keyboard did not answer. If its output is set to Bluetooth, connect over Bluetooth or switch the output to USB.";
 }
 

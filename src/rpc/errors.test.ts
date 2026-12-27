@@ -90,8 +90,10 @@ describe("saveErrorText", () => {
 });
 
 describe("noFirstAnswerText", () => {
-  it("mentions the output only over USB", () => {
+  it("tells how to use the other connection", () => {
     expect(noFirstAnswerText(false)).toContain("switch the output to USB");
-    expect(noFirstAnswerText(true)).toBe("The keyboard did not answer.");
+    expect(noFirstAnswerText(true)).toBe(
+      "The keyboard did not answer. If it is connected by USB, choose the USB device or switch the output to Bluetooth."
+    );
   });
 });
