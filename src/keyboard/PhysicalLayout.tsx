@@ -1,10 +1,13 @@
 import {
   CSSProperties,
+  MouseEvent,
+  PointerEvent,
   PropsWithChildren,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import type { HexColor } from "../misc/color";
 import { Key } from "./Key";
 
 export type KeyPosition = PropsWithChildren<{
@@ -12,6 +15,7 @@ export type KeyPosition = PropsWithChildren<{
   header?: string;
   corner?: string;
   label?: string;
+  fill?: HexColor | null;
   width: number;
   height: number;
   x: number;
@@ -30,14 +34,23 @@ export function deserializeLayoutZoom(value: string): LayoutZoom {
   return parseFloat(value) || "auto";
 }
 
+export type PositionPointerCallback = (
+  position: number,
+  event: PointerEvent
+) => void;
+
 interface PhysicalLayoutProps {
   positions: Array<KeyPosition>;
   selectedPosition?: number;
   selectedPositions?: number[];
   oneU?: number;
+  // Enlarge the key under the pointer, which is on by default
   hoverZoom?: boolean;
   zoom?: LayoutZoom;
-  onPositionClicked?: (position: number) => void;
+  onPositionClicked?: (position: number, event: MouseEvent) => void;
+  onPositionPointerDown?: PositionPointerCallback;
+  // Called for each key the pointer gets to, with or without a pressed button
+  onPositionPointerEnter?: PositionPointerCallback;
 }
 
 interface PhysicalLayoutPositionLocation {
@@ -82,8 +95,11 @@ export const PhysicalLayout = ({
   selectedPosition,
   selectedPositions,
   oneU = 48,
+  hoverZoom = true,
+  zoom,
   onPositionClicked,
-  ...props
+  onPositionPointerDown,
+  onPositionPointerEnter,
 }: PhysicalLayoutProps) => {
   const ref = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -96,7 +112,7 @@ export const PhysicalLayout = ({
     if (!parent) return;
 
     const calculateScale = () => {
-      if (props.zoom === "auto") {
+      if (zoom === "auto") {
         const padding = Math.min(window.innerWidth, window.innerHeight) * 0.05; // Padding when in auto mode
         const newScale = Math.min(
           parent.clientWidth / (element.clientWidth + 2 * padding),
@@ -104,7 +120,7 @@ export const PhysicalLayout = ({
         );
         setScale(newScale);
       } else {
-        setScale(props.zoom || 1);
+        setScale(zoom || 1);
       }
     };
 
@@ -120,7 +136,7 @@ export const PhysicalLayout = ({
     return () => {
       resizeObserver.disconnect();
     };
-  }, [props.zoom]);
+  }, [zoom]);
 
   // TODO: Add a bit of padding for rotation when supported
   let rightMost = positions
@@ -134,7 +150,9 @@ export const PhysicalLayout = ({
     <div className="absolute hover:z-10" style={scalePosition(p, oneU)}>
       <div
         key={p.id}
-        onClick={() => onPositionClicked?.(idx)}
+        onClick={(e) => onPositionClicked?.(idx, e)}
+        onPointerDown={(e) => onPositionPointerDown?.(idx, e)}
+        onPointerEnter={(e) => onPositionPointerEnter?.(idx, e)}
       >
         <Key
           oneU={oneU}
@@ -142,6 +160,7 @@ export const PhysicalLayout = ({
             idx === selectedPosition || selectedPositions?.includes(idx)
           }
           pressed={selectedPositions?.includes(idx)}
+          hoverZoom={hoverZoom}
           {...p}
         />
       </div>
@@ -158,7 +177,6 @@ export const PhysicalLayout = ({
         transformStyle: "preserve-3d",
       }}
       ref={ref}
-      {...props}
     >
       {positionItems}
     </div>

@@ -11,6 +11,7 @@ import {
   readDualFunction,
   slotOf,
 } from "../dualFunction/model";
+import type { HexColor } from "../misc/color";
 import { hasModifiers } from "../hid-usages";
 import { HidUsageLabel } from "./HidUsageLabel";
 import type { NamedLayer } from "./namedLayers";
@@ -22,6 +23,8 @@ export type RenderLayoutKey = (index: number) => {
   header?: string;
   corner?: string;
   label?: string;
+  // The colour of the key, or null for none
+  fill?: HexColor | null;
   children?: ReactNode;
 };
 
