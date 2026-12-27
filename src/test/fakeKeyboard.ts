@@ -22,6 +22,9 @@ import {
   type HoldTapOptions,
   Info,
   type KeyActions,
+  type LedOptions,
+  LedPreviewResponse,
+  type LedPreviewRequest,
   type ReadSlotsRequest,
   type ReadSlotsResponse,
   ReadSlotsStatus,
@@ -51,6 +54,9 @@ type FakeRequest = Omit<Request, "requestId">;
 
 const LAYER_SLOTS = 8;
 const KEY_COUNT = 5;
+const KEYS_PER_ROW = 6;
+// Keys of a keyboard with LEDs, enough for the ten digits
+export const LED_KEY_COUNT = 12;
 const COMBO_MAX_KEYS = 3;
 const MAX_BEHAVIOR_ID = 0xffff;
 
@@ -158,8 +164,8 @@ const slotKey = (feature: FeatureId, slot: number) => `${feature}:${slot}`;
 const readSlotKey = (key: string) =>
   key.split(":").map(Number) as [FeatureId, number];
 
-const plainKeys = (): BehaviorBinding[] =>
-  Array.from({ length: KEY_COUNT }, () => ({
+const plainKeys = (keyCount: number): BehaviorBinding[] =>
+  Array.from({ length: keyCount }, () => ({
     behaviorId: PLAIN,
     param1: 0,
     param2: 0,
@@ -242,6 +248,57 @@ export function infoWithDualFunction(): Info {
     ],
   });
 }
+
+const PALETTE_SIZE = 16;
+const NO_COLOR = 255;
+const DIGITS = 10;
+
+// Describe a firmware with LED colours. Use it for a keyboard with LED_KEY_COUNT keys
+export function infoWithLed(): Info {
+  const info = infoWithDualFunction();
+
+  return Info.fromPartial({
+    ...info,
+    features: [
+      ...info.features.map((feature) =>
+        feature.id === FeatureId.FEATURE_HOLD_TAP_POSITIONS
+          ? { ...feature, slotCount: LED_KEY_COUNT }
+          : feature
+      ),
+      {
+        id: FeatureId.FEATURE_LED_COLORS,
+        formatVersion: 1,
+        slotCount: LAYER_SLOTS,
+      },
+      { id: FeatureId.FEATURE_LED_PALETTE, formatVersion: 1, slotCount: 1 },
+      { id: FeatureId.FEATURE_LED_OPTIONS, formatVersion: 1, slotCount: 1 },
+    ],
+    limits: {
+      ...info.limits,
+      ledKeyCount: LED_KEY_COUNT,
+      ledPaletteSize: PALETTE_SIZE,
+      ledTimeoutMinS: 5,
+      ledTimeoutMaxS: 3600,
+    },
+  });
+}
+
+// Sixteen different colours, which are not those of the real keyboards
+const defaultPalette = (): number[] =>
+  Array.from({ length: PALETTE_SIZE }, (_, i) => [i * 17, 0, 0]).flat();
+
+export const defaultLedOptions = (): LedOptions => ({
+  timeoutS: 30,
+  digitPositions: [9, 0, 1, 2, 3, 4, 5, 6, 7, 8],
+  tensColor: 10,
+  onesColor: 6,
+  bothColor: 4,
+  backgroundColor: NO_COLOR,
+});
+
+const isPaletteIndex = (color: number) => color < PALETTE_SIZE;
+const isColorOrNone = (color: number) =>
+  isPaletteIndex(color) || color === NO_COLOR;
 
 const USE_GLOBAL = 3;
 const USE_GLOBAL_MS = 0xffff;
@@ -338,6 +395,14 @@ export class FakeKeyboard {
   keyActions = new Map<number, KeyActions>();
   holdTapGlobal = defaultOptions();
   holdTapPositions = new Map<number, HoldTapOptions>();
+  // One palette index or 255 for each key, by layer id
+  ledColors = new Map<number, number[]>();
+  // Red, green and blue of each colour
+  ledPalette = defaultPalette();
+  ledOptions = defaultLedOptions();
+  // The layer the LEDs show for the app, which a lock ends
+  previewLayer: number | undefined;
+  previewStatus: LedPreviewResponse | undefined;
   // Outputs, taps and holds this firmware lacks, remembered per place since they were loaded
   private missingBindings = new Map<string, BehaviorBinding>();
   // The taps and holds whose record could not be read. Fill it through damageSlot
@@ -360,11 +425,15 @@ export class FakeKeyboard {
   order = [0, 1];
   // Set to pick the id of the next added layer, which is the lowest free one otherwise
   nextLayerId: number | undefined;
-  readonly stored: Layer[] = Array.from({ length: LAYER_SLOTS }, (_, id) => ({
-    id,
-    name: `L${id}`,
-    bindings: plainKeys(),
-  }));
+  readonly stored: Layer[];
+
+  constructor(readonly keyCount = KEY_COUNT) {
+    this.stored = Array.from({ length: LAYER_SLOTS }, (_, id) => ({
+      id,
+      name: `L${id}`,
+      bindings: plainKeys(keyCount),
+    }));
+  }
 
   private keymap(): Keymap {
     return {
@@ -398,6 +467,10 @@ export class FakeKeyboard {
 
   setLocked(locked: boolean) {
     this.locked = locked;
+    if (locked) {
+      this.previewLayer = undefined;
+    }
+
     this.notifications.enqueue({ core: { lockStateChanged: locked ? 0 : 1 } });
   }
 
@@ -437,6 +510,9 @@ export class FakeKeyboard {
       keyActions: this.keyActions,
       holdTapGlobal: this.holdTapGlobal,
       holdTapPositions: this.holdTapPositions,
+      ledColors: this.ledColors,
+      ledPalette: this.ledPalette,
+      ledOptions: this.ledOptions,
     });
   }
 
@@ -448,6 +524,11 @@ export class FakeKeyboard {
       keyActions: new Map(
         [...content.keyActions].filter(([slot]) =>
           this.isInUse(FeatureId.FEATURE_KEY_ACTIONS, slot)
+        )
+      ),
+      ledColors: new Map(
+        [...content.ledColors].filter(([slot]) =>
+          this.isInUse(FeatureId.FEATURE_LED_COLORS, slot)
         )
       ),
     };
@@ -493,6 +574,12 @@ export class FakeKeyboard {
         return !isSame(saved.holdTapGlobal, defaultOptions());
       case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
         return saved.holdTapPositions.has(slot);
+      case FeatureId.FEATURE_LED_COLORS:
+        return saved.ledColors.has(slot);
+      case FeatureId.FEATURE_LED_PALETTE:
+        return !isSame(saved.ledPalette, defaultPalette());
+      case FeatureId.FEATURE_LED_OPTIONS:
+        return !isSame(saved.ledOptions, defaultLedOptions());
       default:
         return saved.combos.has(slot);
     }
@@ -512,9 +599,26 @@ export class FakeKeyboard {
         return !isSame(this.holdTapGlobal, defaultOptions());
       case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
         return this.holdTapPositions.has(slot);
+      case FeatureId.FEATURE_LED_COLORS:
+        // A removed layer keeps its colours only until the keyboard restarts
+        return (
+          this.order.includes(slot) &&
+          this.colorsOf(slot).some((color) => color !== NO_COLOR)
+        );
+      case FeatureId.FEATURE_LED_PALETTE:
+        return !isSame(this.ledPalette, defaultPalette());
+      case FeatureId.FEATURE_LED_OPTIONS:
+        return !isSame(this.ledOptions, defaultLedOptions());
       default:
         return this.combos.has(slot);
     }
+  }
+
+  private colorsOf(layerId: number): number[] {
+    return (
+      this.ledColors.get(layerId) ??
+      Array.from({ length: this.keyCount }, () => NO_COLOR)
+    );
   }
 
   private isDirty(feature: FeatureId, slot: number) {
@@ -637,6 +741,18 @@ export class FakeKeyboard {
           slot,
           holdTapOptions,
         }));
+      case FeatureId.FEATURE_LED_COLORS:
+        // Every layer in use has colours to read, also when they are all empty
+        return this.order.map((slot) => ({
+          slot,
+          ledLayerColors: { colors: Uint8Array.from(this.colorsOf(slot)) },
+        }));
+      case FeatureId.FEATURE_LED_PALETTE:
+        return [
+          { slot: 0, ledPalette: { rgb: Uint8Array.from(this.ledPalette) } },
+        ];
+      case FeatureId.FEATURE_LED_OPTIONS:
+        return [{ slot: 0, ledOptions: this.ledOptions }];
       default:
         return [...this.combos].map(([slot, combo]) => ({ slot, combo }));
     }
@@ -670,6 +786,56 @@ export class FakeKeyboard {
       : WriteSlotResponse.WRITE_ERR_INVALID_TIMING;
   }
 
+  private checkColors(layerId: number, colors: number[]): WriteSlotResponse {
+    if (colors.length !== this.info!.limits!.ledKeyCount) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_KEYS;
+    }
+
+    if (!colors.every(isColorOrNone)) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS;
+    }
+
+    return this.order.includes(layerId)
+      ? WriteSlotResponse.WRITE_OK
+      : WriteSlotResponse.WRITE_ERR_INVALID_LAYERS;
+  }
+
+  private checkPalette(palette: number[]): WriteSlotResponse {
+    return palette.length === 3 * PALETTE_SIZE
+      ? WriteSlotResponse.WRITE_OK
+      : WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS;
+  }
+
+  private checkLedOptions({
+    timeoutS,
+    digitPositions,
+    tensColor,
+    onesColor,
+    bothColor,
+    backgroundColor,
+  }: LedOptions): WriteSlotResponse {
+    const { ledTimeoutMinS, ledTimeoutMaxS } = this.info!.limits!;
+    if (
+      timeoutS !== 0 &&
+      (timeoutS < ledTimeoutMinS || timeoutS > ledTimeoutMaxS)
+    ) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_TIMING;
+    }
+
+    if (
+      digitPositions.length !== DIGITS ||
+      new Set(digitPositions).size !== DIGITS ||
+      digitPositions.some((position) => position >= this.keyCount)
+    ) {
+      return WriteSlotResponse.WRITE_ERR_INVALID_KEYS;
+    }
+
+    return [tensColor, onesColor, bothColor].every(isPaletteIndex) &&
+      isColorOrNone(backgroundColor)
+      ? WriteSlotResponse.WRITE_OK
+      : WriteSlotResponse.WRITE_ERR_INVALID_PARAMETERS;
+  }
+
   private checkCombo(
     { keyPositions, binding, layerMask, windowMs, idleMs }: Combo,
     checkOutput: (output: BehaviorBinding) => WriteSlotResponse
@@ -679,7 +845,7 @@ export class FakeKeyboard {
     if (
       keyPositions.length < 2 ||
       keyPositions.length > comboMaxKeys ||
-      keyPositions.some((position) => position >= KEY_COUNT) ||
+      keyPositions.some((position) => position >= this.keyCount) ||
       new Set(keyPositions).size < keyPositions.length
     ) {
       return WriteSlotResponse.WRITE_ERR_INVALID_KEYS;
@@ -712,6 +878,12 @@ export class FakeKeyboard {
         return this.holdTapGlobal;
       case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
         return this.holdTapPositions.get(slot);
+      case FeatureId.FEATURE_LED_COLORS:
+        return this.colorsOf(slot);
+      case FeatureId.FEATURE_LED_PALETTE:
+        return this.ledPalette;
+      case FeatureId.FEATURE_LED_OPTIONS:
+        return this.ledOptions;
       default:
         return this.combos.get(slot);
     }
@@ -728,16 +900,31 @@ export class FakeKeyboard {
 
   // Check a write like the firmware does, and carry it out when it is fine
   private writeSlot(request: WriteSlotRequest): WriteSlotResponse {
-    const { feature, slot, combo, keyActions, holdTapOptions } =
-      structuredClone(request);
+    const {
+      feature,
+      slot,
+      combo,
+      keyActions,
+      holdTapOptions,
+      ledLayerColors,
+      ledPalette,
+      ledOptions,
+    } = structuredClone(request);
     const slotCount = this.slotCountOf(feature);
     if (slotCount === undefined) {
       return WriteSlotResponse.WRITE_ERR_INVALID_FEATURE;
     }
 
-    const isActions = feature === FeatureId.FEATURE_KEY_ACTIONS;
-    const isCombo = feature === FeatureId.FEATURE_COMBOS;
-    if (!(isActions ? keyActions : isCombo ? combo : holdTapOptions)) {
+    const record = {
+      [FeatureId.FEATURE_COMBOS]: combo,
+      [FeatureId.FEATURE_KEY_ACTIONS]: keyActions,
+      [FeatureId.FEATURE_HOLD_TAP_GLOBAL]: holdTapOptions,
+      [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: holdTapOptions,
+      [FeatureId.FEATURE_LED_COLORS]: ledLayerColors,
+      [FeatureId.FEATURE_LED_PALETTE]: ledPalette,
+      [FeatureId.FEATURE_LED_OPTIONS]: ledOptions,
+    }[feature as number];
+    if (!record) {
       return WriteSlotResponse.WRITE_ERR_GENERIC;
     }
 
@@ -795,6 +982,37 @@ export class FakeKeyboard {
         return status;
       }
 
+      case FeatureId.FEATURE_LED_COLORS: {
+        const colors = [...ledLayerColors!.colors];
+        const status = this.checkColors(slot, colors);
+        if (status === WriteSlotResponse.WRITE_OK) {
+          this.changeSlot(feature, slot, () =>
+            this.ledColors.set(slot, colors)
+          );
+        }
+
+        return status;
+      }
+
+      case FeatureId.FEATURE_LED_PALETTE: {
+        const palette = [...ledPalette!.rgb];
+        const status = this.checkPalette(palette);
+        if (status === WriteSlotResponse.WRITE_OK) {
+          this.changeSlot(feature, slot, () => (this.ledPalette = palette));
+        }
+
+        return status;
+      }
+
+      case FeatureId.FEATURE_LED_OPTIONS: {
+        const status = this.checkLedOptions(ledOptions!);
+        if (status === WriteSlotResponse.WRITE_OK) {
+          this.changeSlot(feature, slot, () => (this.ledOptions = ledOptions!));
+        }
+
+        return status;
+      }
+
       default: {
         const status = this.checkCombo(combo!, (output) =>
           this.checkBinding(`combo ${slot}`, output)
@@ -829,6 +1047,15 @@ export class FakeKeyboard {
         case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
           this.holdTapPositions.delete(slot);
           break;
+        case FeatureId.FEATURE_LED_COLORS:
+          this.ledColors.delete(slot);
+          break;
+        case FeatureId.FEATURE_LED_PALETTE:
+          this.ledPalette = defaultPalette();
+          break;
+        case FeatureId.FEATURE_LED_OPTIONS:
+          this.ledOptions = defaultLedOptions();
+          break;
         default:
           this.combos.delete(slot);
       }
@@ -844,8 +1071,15 @@ export class FakeKeyboard {
         : new Uint8Array();
     }
 
-    const { combos, keyActions, holdTapPositions, holdTapGlobal } =
-      this.snapshot();
+    const {
+      combos,
+      keyActions,
+      holdTapPositions,
+      holdTapGlobal,
+      ledColors,
+      ledPalette,
+      ledOptions,
+    } = this.snapshot();
     const record = {
       [FeatureId.FEATURE_COMBOS]: combos.get(slot),
       [FeatureId.FEATURE_KEY_ACTIONS]: keyActions.get(slot),
@@ -853,6 +1087,13 @@ export class FakeKeyboard {
         ? holdTapGlobal
         : undefined,
       [FeatureId.FEATURE_HOLD_TAP_POSITIONS]: holdTapPositions.get(slot),
+      [FeatureId.FEATURE_LED_COLORS]: ledColors.get(slot),
+      [FeatureId.FEATURE_LED_PALETTE]: this.isInUse(feature, slot)
+        ? ledPalette
+        : undefined,
+      [FeatureId.FEATURE_LED_OPTIONS]: this.isInUse(feature, slot)
+        ? ledOptions
+        : undefined,
     }[feature as number];
 
     return record ? encodeRecord(record) : new Uint8Array();
@@ -940,12 +1181,18 @@ export class FakeKeyboard {
   private loadStaged(staged: Map<string, number[]>, layerOrder: Uint8Array) {
     this.order = [...layerOrder].filter((id) => id !== NO_LAYER);
     this.stored.forEach((layer) =>
-      Object.assign(layer, { name: `L${layer.id}`, bindings: plainKeys() })
+      Object.assign(layer, {
+        name: `L${layer.id}`,
+        bindings: plainKeys(this.keyCount),
+      })
     );
     this.combos.clear();
     this.keyActions.clear();
     this.holdTapPositions.clear();
     this.holdTapGlobal = defaultOptions();
+    this.ledColors.clear();
+    this.ledPalette = defaultPalette();
+    this.ledOptions = defaultLedOptions();
 
     for (const [key, record] of staged) {
       const [feature, slot] = readSlotKey(key);
@@ -963,6 +1210,15 @@ export class FakeKeyboard {
           break;
         case FeatureId.FEATURE_HOLD_TAP_POSITIONS:
           this.holdTapPositions.set(slot, value);
+          break;
+        case FeatureId.FEATURE_LED_COLORS:
+          this.ledColors.set(slot, value);
+          break;
+        case FeatureId.FEATURE_LED_PALETTE:
+          this.ledPalette = value;
+          break;
+        case FeatureId.FEATURE_LED_OPTIONS:
+          this.ledOptions = value;
           break;
         default:
           this.combos.set(slot, value);
@@ -998,6 +1254,13 @@ export class FakeKeyboard {
             feature === FeatureId.FEATURE_HOLD_TAP_POSITIONS
           ) === WriteSlotResponse.WRITE_OK
         );
+      case FeatureId.FEATURE_LED_COLORS:
+        // A record can come from a keymap with another number of keys
+        return value.every(isColorOrNone);
+      case FeatureId.FEATURE_LED_PALETTE:
+        return this.checkPalette(value) === WriteSlotResponse.WRITE_OK;
+      case FeatureId.FEATURE_LED_OPTIONS:
+        return this.checkLedOptions(value) === WriteSlotResponse.WRITE_OK;
       default:
         return (
           this.checkCombo(value, () => WriteSlotResponse.WRITE_OK) ===
@@ -1064,6 +1327,15 @@ export class FakeKeyboard {
     }
 
     return status;
+  }
+
+  private showPreview({ active, layerId }: LedPreviewRequest) {
+    if (active && !this.order.includes(layerId)) {
+      return LedPreviewResponse.LED_PREVIEW_ERR_INVALID_LAYER;
+    }
+
+    this.previewLayer = active ? layerId : undefined;
+    return LedPreviewResponse.LED_PREVIEW_OK;
   }
 
   call = (_conn: RpcConnection, req: FakeRequest): Promise<RequestResponse> => {
@@ -1180,6 +1452,13 @@ export class FakeKeyboard {
         });
       }
 
+      if (settings.ledPreview) {
+        const status =
+          this.previewStatus ?? this.showPreview(settings.ledPreview);
+        this.previewStatus = undefined;
+        return answer({ settings: { ledPreview: status } });
+      }
+
       if (settings.readSlots) {
         const { readStatus } = this;
         this.readStatus = undefined;
@@ -1243,11 +1522,11 @@ export class FakeKeyboard {
     }
 
     if (keymap?.getPhysicalLayouts) {
-      const keys = Array.from({ length: KEY_COUNT }, (_, i) => ({
+      const keys = Array.from({ length: this.keyCount }, (_, i) => ({
         width: 100,
         height: 100,
-        x: i * 100,
-        y: 0,
+        x: (i % KEYS_PER_ROW) * 100,
+        y: Math.floor(i / KEYS_PER_ROW) * 100,
         r: 0,
         rx: 0,
         ry: 0,
@@ -1328,6 +1607,9 @@ export class FakeKeyboard {
       this.nextLayerId = undefined;
       this.order.push(id);
       this.combos.forEach((c) => (c.layerMask &= ~(1 << id)));
+      this.changeSlot(FeatureId.FEATURE_LED_COLORS, id, () =>
+        this.ledColors.delete(id)
+      );
       this.setUnsaved(true);
 
       return answer({
@@ -1360,6 +1642,15 @@ export class FakeKeyboard {
     }
 
     throw new Error(`Unexpected request ${JSON.stringify(req)}`);
+  }
+
+  // Get the layers the app asked to show on the LEDs. Undefined ends the preview
+  previews() {
+    return this.requests.flatMap(({ settings }) =>
+      settings?.ledPreview
+        ? [settings.ledPreview.active ? settings.ledPreview.layerId : undefined]
+        : []
+    );
   }
 
   // Get the requests that change a combo, a tap and hold or an option

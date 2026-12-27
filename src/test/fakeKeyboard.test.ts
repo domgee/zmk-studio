@@ -6,6 +6,7 @@ import {
   type Combo,
   FeatureId,
   type HoldTapOptions,
+  LedPreviewResponse,
   ReadSlotsStatus,
   RestoreStatus,
   type WriteSlotRequest,
@@ -19,11 +20,14 @@ import {
 } from "../behaviors/behaviorIds";
 import { USE_GLOBAL } from "../dualFunction/options";
 import {
+  defaultLedOptions,
   DUAL_FUNCTION_BEHAVIORS,
   FakeKeyboard,
   infoWithBackup,
   infoWithDualFunction,
+  infoWithLed,
   KEYMAP_FILE_HOLD_TAP,
+  LED_KEY_COUNT,
   PLAIN,
 } from "./fakeKeyboard";
 
@@ -32,6 +36,9 @@ const {
   FEATURE_KEY_ACTIONS: ACTIONS,
   FEATURE_HOLD_TAP_GLOBAL: GLOBAL,
   FEATURE_HOLD_TAP_POSITIONS: POSITIONS,
+  FEATURE_LED_COLORS: COLORS,
+  FEATURE_LED_PALETTE: PALETTE,
+  FEATURE_LED_OPTIONS: LED_OPTIONS,
 } = FeatureId;
 
 const action = (behaviorId: number, param1 = 0) => ({
@@ -77,7 +84,12 @@ const write = async (slot: number, tap: BehaviorBinding, hold = plain) =>
   ).settings?.writeSlot;
 type SlotRecord = Pick<
   Partial<WriteSlotRequest>,
-  "keyActions" | "holdTapOptions" | "combo"
+  | "keyActions"
+  | "holdTapOptions"
+  | "combo"
+  | "ledLayerColors"
+  | "ledPalette"
+  | "ledOptions"
 >;
 const writeRecord = async (
   feature: FeatureId,
@@ -528,5 +540,135 @@ describe("the slots of the fake keyboard", () => {
       slot,
     });
     expect(keyboard.keyActions.size + keyboard.holdTapPositions.size).toBe(0);
+  });
+});
+
+describe("the LEDs of the fake keyboard", () => {
+  const {
+    WRITE_OK,
+    WRITE_ERR_INVALID_KEYS,
+    WRITE_ERR_INVALID_LAYERS,
+    WRITE_ERR_INVALID_PARAMETERS,
+    WRITE_ERR_INVALID_TIMING,
+  } = WriteSlotResponse;
+  const NO_COLORS = Array.from({ length: LED_KEY_COUNT }, () => 255);
+
+  const colorsWith = (...first: number[]) => [
+    ...first,
+    ...NO_COLORS.slice(first.length),
+  ];
+  const paint = (layerId: number, colors: number[]) =>
+    writeRecord(COLORS, layerId, {
+      ledLayerColors: { colors: Uint8Array.from(colors) },
+    });
+  const read = async (feature: FeatureId, count = 1) =>
+    (await send({ settings: { readSlots: { feature, start: 0, count } } }))
+      .settings?.readSlots?.slots;
+
+  beforeEach(() => {
+    keyboard = new FakeKeyboard(LED_KEY_COUNT);
+    keyboard.info = infoWithLed();
+  });
+
+  it("give the colours of the layers in use, and always a palette and options", async () => {
+    await paint(1, colorsWith(3));
+
+    expect(await read(COLORS, 8)).toEqual([
+      { slot: 0, ledLayerColors: { colors: Uint8Array.from(NO_COLORS) } },
+      { slot: 1, ledLayerColors: { colors: Uint8Array.from(colorsWith(3)) } },
+    ]);
+    expect((await read(PALETTE))?.[0].ledPalette?.rgb).toHaveLength(48);
+    expect((await read(LED_OPTIONS))?.[0].ledOptions).toEqual(
+      defaultLedOptions()
+    );
+  });
+
+  it("refuse what the firmware refuses", async () => {
+    expect(await paint(0, [1])).toBe(WRITE_ERR_INVALID_KEYS);
+    expect(await paint(0, colorsWith(16))).toBe(WRITE_ERR_INVALID_PARAMETERS);
+    expect(await paint(2, colorsWith(1))).toBe(WRITE_ERR_INVALID_LAYERS);
+    expect(await paint(0, colorsWith(15))).toBe(WRITE_OK);
+
+    expect(
+      await writeRecord(PALETTE, 0, { ledPalette: { rgb: new Uint8Array(47) } })
+    ).toBe(WRITE_ERR_INVALID_PARAMETERS);
+
+    const ledOptions = defaultLedOptions();
+    for (const [changes, status] of [
+      [{ timeoutS: 4 }, WRITE_ERR_INVALID_TIMING],
+      [{ timeoutS: 3601 }, WRITE_ERR_INVALID_TIMING],
+      [{ timeoutS: 0 }, WRITE_OK],
+      [{ digitPositions: [0, 1, 2] }, WRITE_ERR_INVALID_KEYS],
+      [
+        { digitPositions: [0, 0, 1, 2, 3, 4, 5, 6, 7, 8] },
+        WRITE_ERR_INVALID_KEYS,
+      ],
+      [
+        { digitPositions: [12, 0, 1, 2, 3, 4, 5, 6, 7, 8] },
+        WRITE_ERR_INVALID_KEYS,
+      ],
+      [{ bothColor: 255 }, WRITE_ERR_INVALID_PARAMETERS],
+      [{ backgroundColor: 16 }, WRITE_ERR_INVALID_PARAMETERS],
+      [{ backgroundColor: 15 }, WRITE_OK],
+    ] as const) {
+      expect(
+        await writeRecord(LED_OPTIONS, 0, {
+          ledOptions: { ...ledOptions, ...changes } as typeof ledOptions,
+        })
+      ).toBe(status);
+    }
+  });
+
+  it("are unsaved changes that a discard takes back", async () => {
+    await paint(0, colorsWith(3));
+    expect(await isUnsaved()).toBe(true);
+
+    await paint(0, NO_COLORS);
+    expect(await isUnsaved()).toBe(false);
+
+    await paint(0, colorsWith(3));
+    await save();
+    await paint(0, colorsWith(5));
+    await discard();
+    expect(keyboard.ledColors.get(0)).toEqual(colorsWith(3));
+  });
+
+  it("keep the colours of a removed layer until a new one takes its id", async () => {
+    await paint(1, colorsWith(3));
+    await send({ keymap: { removeLayer: { layerIndex: 1 } } });
+    await send({ keymap: { restoreLayer: { layerId: 1, atIndex: 1 } } });
+    expect(keyboard.ledColors.get(1)).toEqual(colorsWith(3));
+
+    await send({ keymap: { removeLayer: { layerIndex: 1 } } });
+    await send({ keymap: { addLayer: {} } });
+    expect(keyboard.order).toEqual([0, 1]);
+    expect(keyboard.ledColors.has(1)).toBe(false);
+  });
+
+  it("have a backup only when they differ from the stock settings", async () => {
+    for (const feature of [COLORS, PALETTE, LED_OPTIONS]) {
+      expect((await backupRead(feature, 0))?.totalSize).toBe(0);
+    }
+
+    await paint(0, colorsWith(3));
+    expect((await backupRead(COLORS, 0))?.totalSize).toBeGreaterThan(0);
+  });
+
+  it("show a layer until the app ends it or the keyboard locks", async () => {
+    const preview = async (active: boolean, layerId: number) =>
+      (await send({ settings: { ledPreview: { active, layerId } } })).settings
+        ?.ledPreview;
+
+    expect(await preview(true, 5)).toBe(
+      LedPreviewResponse.LED_PREVIEW_ERR_INVALID_LAYER
+    );
+    expect(await preview(true, 1)).toBe(LedPreviewResponse.LED_PREVIEW_OK);
+    expect(keyboard.previewLayer).toBe(1);
+    await preview(false, 0);
+    expect(keyboard.previewLayer).toBeUndefined();
+
+    await preview(true, 0);
+    keyboard.setLocked(true);
+    expect(keyboard.previewLayer).toBeUndefined();
   });
 });
